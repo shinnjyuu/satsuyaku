@@ -69,7 +69,7 @@ export function DeepSeek({ api, info, onSave }: Props) {
     try {
       onSave(await api.saveKey(key))
       edit(false)
-      setResult(<span><b>已保存</b> · 实时生效，无需重启</span>)
+      setResult(<b>已保存</b>)
     } catch (error) {
       setResult(message(error))
     } finally {
@@ -79,7 +79,7 @@ export function DeepSeek({ api, info, onSave }: Props) {
 
   async function test() {
     setPending(true)
-    setResult(<><i className="sp" />POST api.deepseek.com/chat/completions …</>)
+    setResult(<><i className="sp" />测试中…</>)
     try {
       setResult(<Outcome result={await api.probe()} />)
     } catch (error) {

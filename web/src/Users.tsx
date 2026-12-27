@@ -60,7 +60,7 @@ export function Users({ api, users, refresh }: Props) {
       change(() => api.reset(user.id, password), `${user.username} 的密码已重置`)
     } else {
       const name = String(fields.get('username')).trim()
-      change(() => api.create(name, password), `已创建 ${name} · 可在 APP 中用该账号登录`)
+      change(() => api.create(name, password), `已创建 ${name}`)
     }
   }
 

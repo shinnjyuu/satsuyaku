@@ -113,7 +113,7 @@ func (a *app) view() {
 
 func (a *app) loginView() {
 	size, safe := a.c.Size(), a.c.SafeArea()
-	ui.ScrollView().Key("v-login").Style(fill, s.Background(black)).Children(func() {
+	ui.ScrollView().Scrollbars(false).Key("v-login").Style(fill, s.Background(black)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(0, 32), s.MinHeight(func() float32 {
 			in := safe.Get()
 			return max(540, size.Get().Height-in.Top-in.Bottom)
@@ -125,7 +125,7 @@ func (a *app) loginView() {
 					}
 				})
 				ui.Column().Style(s.Padding(8, 0), s.Gap(6)).Children(func() {
-					for _, v := range []string{"SATSUYAKU", "撮る × 訳す", "v" + Version} {
+					for _, v := range []string{"SATSUYAKU", "v" + Version} {
 						meta(v, 11, muted)
 					}
 				})
@@ -193,7 +193,7 @@ func (a *app) languages() {
 		if !preset {
 			options = append(options, [2]string{a.cfg.Lang, "CUSTOM"})
 		}
-		ui.ScrollView().Style(s.Width(s.Fill), s.Height(float32(len(options)*52))).Children(func() {
+		ui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(float32(len(options)*52))).Children(func() {
 			ui.Column().Children(func() {
 				for _, v := range options {
 					ui.Row().Key("lang-"+v[1]).Label(v[0]).Role(ui.RoleButton).OnClick(func() { a.choose(v[0]) }).Style(s.Height(52), s.Align(s.Center), s.Gap(12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(rule), s.Pressed(s.Background(pale))).Children(func() {

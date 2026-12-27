@@ -206,7 +206,10 @@ func TestClientFlow(t *testing.T) {
 		t.Fatal(saved)
 	}
 	d.tap("设置")
-	d.shows("Apache-2.0")
+	d.shows("检查更新", "退出登录")
+	if d.HasText("Apache-2.0") || d.HasText("github.com/"+repo) {
+		t.Fatal("unexpected settings footer", d.Texts())
+	}
 	d.shot("settings")
 	d.tap("目标语言")
 	d.typeIn("其他语言", "Français")

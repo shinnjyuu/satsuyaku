@@ -26,16 +26,18 @@ func (a *app) panel(page screen) {
 	}
 	safe := a.c.SafeArea()
 	ui.Shortcut(0, ui.KeyEscape, a.retake)
-	ui.Column().Key("v-"+string(page)).Style(fill, s.Background(white), s.Padding(func() s.Edges { return s.Pad(max(10, 62-safe.Get().Top), 22, 0, 22) }), s.Enter(s.TranslatePercent(100, 0)), slide).Children(func() {
-		button("b-back", "返回", a.retake, s.Width(40), s.Height(40), s.X(-10)).Children(func() { icon("back", ink) })
-		spacer(14)
-		text(title, 32, ink).Style(s.FontWeight(s.Bold))
-		if page == history {
-			spacer(6)
-			ui.Text(sub).Style(mono(), s.FontSize(11), s.TextColor(muted))
-		}
-		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 0, 40, 0)).Children(func() {
+	ui.Column().Key("v-"+string(page)).Style(fill, s.Background(white), s.Padding(func() s.Edges { return s.Pad(max(10, 62-safe.Get().Top), 0, 0, 0) }), s.Enter(s.TranslatePercent(100, 0)), slide).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(0, 22)).Children(func() {
+			button("b-back", "返回", a.retake, s.Width(40), s.Height(40), s.X(-10)).Children(func() { icon("back", ink) })
+			spacer(14)
+			text(title, 32, ink).Style(s.FontWeight(s.Bold))
+			if page == history {
+				spacer(6)
+				ui.Text(sub).Style(mono(), s.FontSize(11), s.TextColor(muted))
+			}
+		})
+		ui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 22, 40, 22)).Children(func() {
 				if page == history {
 					a.historyView(sub)
 				} else {
@@ -299,7 +301,4 @@ func (a *app) settingsView() {
 	button("b-logout", "退出登录", func() { a.logout("") }, s.Height(44), s.AlignSelf(s.Start)).Children(func() {
 		text("退出登录", 14, gray).Style(s.Underline(true), s.UnderlineOffset(4))
 	})
-	spacer(18)
-	meta("github.com/"+repo, 10, light)
-	meta("Apache-2.0", 10, light)
 }

@@ -27,7 +27,7 @@ func setup(t *testing.T) *fixture {
 	t.Cleanup(upstream.Close)
 	cfg := Config{
 		AdminUser: "operator", AdminPass: "test-password", JWTSecret: []byte("test-secret"),
-		Version: "0.2.0", DeepSeekBaseURL: upstream.URL,
+		Version: "0.2.1", DeepSeekBaseURL: upstream.URL,
 	}
 	store := NewInMemoryStore()
 	server := httptest.NewServer(newHandler(cfg, store))
@@ -130,7 +130,7 @@ func TestAdminAndProbe(t *testing.T) {
 	}
 	f.call("GET", "auth/me", token, nil, 401)
 	info := f.call("GET", "admin/overview", token, nil, 200)
-	if info["version"] != "0.2.0" || info["images_stored_bytes"] != 0.0 || len(info["users"].([]any)) != 0 {
+	if info["version"] != "0.2.1" || info["images_stored_bytes"] != 0.0 || len(info["users"].([]any)) != 0 {
 		t.Fatal(info)
 	}
 	probe := f.call("POST", "admin/deepseek-test", token, nil, 400)
@@ -247,7 +247,7 @@ func TestAccountLifecycle(t *testing.T) {
 
 func TestHealthCORSAndSPA(t *testing.T) {
 	f := setup(t)
-	if got := f.call("GET", "health", "", nil, 200); got["ok"] != true || got["version"] != "0.2.0" {
+	if got := f.call("GET", "health", "", nil, 200); got["ok"] != true || got["version"] != "0.2.1" {
 		t.Fatal(got)
 	}
 	f.call("GET", "not-found", "", nil, 404)
@@ -288,7 +288,7 @@ func TestConfiguration(t *testing.T) {
 	t.Setenv("ADMIN_USER", "operator")
 	t.Setenv("ADMIN_PASS", "secret")
 	cfg, err := loadConfig()
-	if err != nil || cfg.ListenAddr != ":8080" || cfg.Version != "0.2.0" || len(cfg.JWTSecret) != 32 || cfg.DeepSeekBaseURL != "https://api.deepseek.com" {
+	if err != nil || cfg.ListenAddr != ":8080" || cfg.Version != "0.2.1" || len(cfg.JWTSecret) != 32 || cfg.DeepSeekBaseURL != "https://api.deepseek.com" {
 		t.Fatal("defaults", err)
 	}
 	t.Setenv("PORT", "8081")

@@ -71,7 +71,7 @@ func (a *app) sheet() {
 			meta(fmt.Sprintf("%.1f s", float64(res.Elapsed)/1000), 11, muted)
 		})
 		ui.Show(func() bool { return !peek.Get() }, func() {
-			ui.ScrollView().Style(s.Width(s.Fill)).Children(func() {
+			ui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(13), s.Padding(12, 0, 16, 0)).Children(func() {
 					text(src, 15, gray).Style(s.Width(s.Fill), s.LineHeight(1.7))
 					divider()
