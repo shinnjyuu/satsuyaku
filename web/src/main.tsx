@@ -98,6 +98,14 @@ function App() {
     document.title = inConsole ? '撮訳 Satsuyaku — Console' : '撮訳 Satsuyaku'
   }, [inConsole])
 
+  const [scrolled, setScrolled] = useState(window.scrollY > 4)
+  useEffect(() => {
+    const update = () => setScrolled(window.scrollY > 4)
+    window.addEventListener('scroll', update, { passive: true })
+    update()
+    return () => window.removeEventListener('scroll', update)
+  }, [])
+
   const navigate: React.MouseEventHandler<HTMLAnchorElement> = event => {
     if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
@@ -110,7 +118,7 @@ function App() {
   }
 
   return <>
-    <header className="top">
+    <header className={scrolled ? 'top scrolled' : 'top'}>
       <nav aria-label="主导航">
         <a className="c-mark" href="/" onClick={navigate}>
           <img src="/logo-mark.svg" width="28" height="28" alt="" />
@@ -120,7 +128,7 @@ function App() {
         <a href={repository} target="_blank" rel="noreferrer">GitHub</a>
         {inConsole
           ? (session && <div className="c-user"><span title={session.username}>{session.username}</span><button onClick={logout}>退出</button></div>)
-          : <a className="cbtn solid" href="/console" onClick={navigate}>{session ? '控制台' : '登录'}</a>}
+          : <a className="pill" href="/console" onClick={navigate}>{session ? '控制台' : '登录'}</a>}
       </nav>
     </header>
     {!inConsole ? <Home /> : session

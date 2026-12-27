@@ -1,11 +1,11 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="brand/logo-inverse.svg">
-    <img src="brand/logo.svg" alt="撮訳 Satsuyaku" width="252">
+    <source media="(prefers-color-scheme: dark)" srcset="brand/readme-hero-dark.png">
+    <img src="brand/readme-hero.png" alt="撮訳 Satsuyaku — 拍下，圈出，即译。" width="100%">
   </picture>
 </p>
 
-**拍照，圈出文字，翻译。** 撮訳由自托管 Go 服务、Web 管理控制台和 MyGo 原生 Android 客户端组成。模型自动识别源语言，用户只需选择目标语言。
+撮訳由自托管 Go 服务、Web 管理控制台和 MyGo 原生 Android 客户端组成。模型自动识别源语言，用户只需选择目标语言。
 
 *Self-hosted camera translation for Android. Circle text in a photo, translate it with DeepSeek, and browse your translation history by day.*
 

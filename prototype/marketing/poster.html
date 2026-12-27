@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>撮訳 · poster</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+JP:wght@400;600&family=Noto+Sans+SC:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="phone.css">
+<!--
+  One source, several exports. Query params:
+    ?preset=showcase  1600×1000  → brand/satsuyaku.jpg        (mygo.run/showcase, <300 KB)
+    ?preset=readme    1280×640   → brand/readme-hero(-dark).png, brand/social-preview.jpg
+    &theme=light|dark
+  Re-export everything:  python prototype/marketing/export.py
+-->
+<style>
+:root{
+  --sans:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --serif:"Noto Serif JP","Yu Mincho","Hiragino Mincho ProN","Songti SC",serif;
+  --mono:"JetBrains Mono",ui-monospace,"Cascadia Mono",Consolas,monospace;
+  --ease:cubic-bezier(.16,1,.3,1);
+  --bg:#efefed;--fg:#0c0c0c;--mute:#6b6b6b;--line:#cfcfcc;--ring:#dcdcd9;
+}
+.dark{--bg:#0c0c0c;--fg:#fff;--mute:#8a8a8a;--line:#333;--ring:#222}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{overflow:hidden}
+body{font-family:var(--sans);-webkit-font-smoothing:antialiased;background:var(--bg);color:var(--fg)}
+.poster{position:relative;overflow:hidden;background:var(--bg)}
+.poster::before{content:"";position:absolute;inset:0;background:radial-gradient(70% 90% at 72% 46%,rgba(255,255,255,.55),transparent 70%)}
+.dark .poster::before{background:radial-gradient(60% 80% at 74% 46%,rgba(255,255,255,.07),transparent 70%)}
+.rings{position:absolute;pointer-events:none}
+.rings circle{fill:none;stroke:var(--ring)}
+.logo{position:absolute;display:block}
+.logo img{display:block;height:100%}
+h1{position:absolute;font-family:var(--serif);font-weight:600;letter-spacing:.02em;line-height:1.08}
+h1 span{display:block}
+h1 span:nth-child(2){padding-left:.5em}h1 span:nth-child(3){padding-left:1em}
+.sub{position:absolute;color:var(--mute);letter-spacing:.02em}
+.chips{position:absolute;display:flex;gap:12px}
+.chips span{border:1px solid var(--line);border-radius:999px;font-family:var(--mono);letter-spacing:.04em;color:var(--fg);display:flex;align-items:center}
+.phone{position:absolute;transform-origin:0 0}
+.slot{position:absolute}
+.slot .phone{position:relative}
+.dark .slot .phone{box-shadow:0 0 0 1px #000,inset 0 0 0 1.5px #3a3a3a,0 0 0 1px rgba(255,255,255,.06),0 60px 120px -30px rgba(0,0,0,.9)}
+.back{filter:saturate(.9)}
+
+/* ── 1600 × 1000 · mygo.run/showcase ── */
+.showcase .poster{width:1600px;height:1000px}
+.showcase .rings{width:980px;height:980px;left:760px;top:10px}
+.showcase .logo{left:104px;top:96px;height:60px}
+.showcase h1{left:98px;top:268px;font-size:112px}
+.showcase .sub{left:104px;top:668px;font-size:27px}
+.showcase .chips{left:104px;bottom:96px}
+.showcase .chips span{height:46px;padding:0 20px;font-size:17px}
+.showcase .back{left:697px;top:141px}.showcase .back .phone{zoom:.94}
+.showcase .front{left:1109px;top:64px}.showcase .front .phone{zoom:1.04}
+
+/* ── 1280 × 640 · README hero / GitHub social preview ── */
+.readme .poster{width:1280px;height:640px}
+.readme .rings{width:760px;height:760px;left:610px;top:-60px}
+.readme .logo{left:80px;top:68px;height:44px}
+.readme h1{left:76px;top:168px;font-size:76px}
+.readme .sub{left:80px;top:446px;font-size:20px}
+.readme .chips{left:80px;bottom:64px;gap:10px}
+.readme .chips span{height:36px;padding:0 15px;font-size:13.5px}
+.readme .back{left:656px;top:92px}.readme .back .phone{zoom:.72}
+.readme .front{left:898px;top:-92px}.readme .front .phone{zoom:.84}
+</style>
+</head>
+<body>
+<div class="poster">
+  <svg class="rings" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="49.7" stroke-width=".14"/><circle cx="50" cy="50" r="39" stroke-width=".12" stroke-dasharray=".35 1.1"/></svg>
+  <div class="logo"><img id="logo" src="../../brand/logo.svg" alt="撮訳 Satsuyaku"></div>
+  <h1><span>拍下，</span><span>圈出，</span><span>即译。</span></h1>
+  <p class="sub">自托管的 Android 拍照圈选翻译</p>
+  <div class="chips"><span>Android</span><span>Pure Go Native UI</span><span>Self-Hosted</span></div>
+  <div class="slot back"><div class="phone" data-state="live" data-time="9:41"></div></div>
+  <div class="slot front"><div class="phone" data-state="result" data-time="9:41"></div></div>
+</div>
+<script src="phone.js"></script>
+<script>
+  const q = new URLSearchParams(location.search)
+  document.body.classList.add(q.get('preset') || 'showcase')
+  if (q.get('theme') === 'dark') { document.body.classList.add('dark'); document.getElementById('logo').src = '../../brand/logo-inverse.svg' }
+  // freeze animations for a crisp still
+  document.querySelectorAll('.phone').forEach(p => p.style.setProperty('--still', 1))
+  const st = document.createElement('style'); st.textContent = '.phone *{animation:none!important;transition:none!important}'; document.head.appendChild(st)
+</script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+# Append to egoist/mygo-showcase/showcase.yaml
+# Image: copy brand/satsuyaku.jpg → images/satsuyaku.jpg (1600×1000, ~196 KB)
+- name: "撮訳 Satsuyaku"
+  description: >-
+    A self-hosted camera translator for Android, built with MyGo's native UI.
+    Snap a photo, circle any text with your finger, and read the translation
+    instantly, with your history kept on your own server.
+  url: https://github.com/shinnjyuu/satsuyaku
+  author: shinnjyuu
+  mode: native
+  image: images/satsuyaku.jpg
