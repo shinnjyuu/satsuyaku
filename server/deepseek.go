@@ -16,6 +16,7 @@ const systemPrompt = `你是一个精准的拍照圈选翻译助手。用户在�
 func translationRequest(lang, dataURL string) object {
 	return object{
 		"model": model, "temperature": 0.1, "response_format": object{"type": "json_object"},
+		"thinking": object{"type": "disabled"},
 		"messages": []object{
 			{"role": "system", "content": systemPrompt},
 			{"role": "user", "content": []object{
@@ -97,6 +98,7 @@ func (a *api) probe(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	res := a.chat(r.Context(), key, object{
 		"model": model, "messages": []object{{"role": "user", "content": "ping"}}, "max_tokens": 4,
+		"thinking": object{"type": "disabled"},
 	}, 15*time.Second)
 	status, message := res.status, res.problem
 	if res.invalidKey() {

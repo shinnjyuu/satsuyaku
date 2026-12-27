@@ -34,7 +34,7 @@ func loadConfig() (Config, error) {
 		AdminPass:       os.Getenv("ADMIN_PASS"),
 		JWTSecret:       []byte(os.Getenv("JWT_SECRET")),
 		DeepSeekBaseURL: strings.TrimRight(env("DEEPSEEK_BASE_URL", "https://api.deepseek.com"), "/"),
-		Version:         strings.TrimPrefix(env("APP_VERSION", "0.2.1"), "v"),
+		Version:         strings.TrimPrefix(env("APP_VERSION", "0.3.0"), "v"),
 	}
 	if cfg.DSN == "" || cfg.AdminUser == "" || strings.TrimSpace(cfg.AdminPass) == "" {
 		return cfg, errors.New("MYSQL_DSN, ADMIN_USER and ADMIN_PASS are required")

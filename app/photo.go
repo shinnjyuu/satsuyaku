@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"io"
+	"math"
 	"os"
 	"sync"
 
@@ -215,11 +216,69 @@ func centerCrop(img image.Image) image.Image {
 	return imaging.CropCenter(img, max(1, b.Dx()/2), max(1, b.Dy()/2))
 }
 
+const (
+	brushWidthDIP      = 24.0
+	closeGapDIP        = 40.0
+	closeGapLenRatio   = 0.15
+	closeMinAreaDIP2   = 60.0 * 60.0
+	minStrokeLenDIP    = 8.0
+	selectionWashAlpha = 0.18
+	exportMaxEdge      = 1280
+	exportJPEGQuality  = 82
+	maskPadding        = 4
+)
+
 // A point is a fraction of the fitted photograph, excluding letterboxing.
 type Point struct{ X, Y float32 }
 type stroke struct {
 	points []Point
 	zoom   float32
+	fitW   float32
+}
+
+func (line stroke) fitDims(b image.Rectangle, fallbackW float32) (float32, float32) {
+	fw := line.fitW
+	if fw <= 0 {
+		fw = fallbackW
+	}
+	return fw, fw * float32(b.Dy()) / float32(b.Dx())
+}
+
+// A contour is implicitly closed, with the finest brush zoom in its component.
+type contour struct {
+	points []Point
+	zoom   float32
+}
+
+func (line stroke) length(baseW, baseH float32) float64 {
+	z := max(1, line.zoom)
+	var length float64
+	for i := 1; i < len(line.points); i++ {
+		a, b := line.points[i-1], line.points[i]
+		length += math.Hypot(float64((b.X-a.X)*baseW*z), float64((b.Y-a.Y)*baseH*z))
+	}
+	return length
+}
+
+func (line stroke) isClosed(baseW, baseH float32) bool {
+	if len(line.points) < 3 {
+		return false
+	}
+	z := float64(max(1, line.zoom))
+	w, h := float64(baseW)*z, float64(baseH)*z
+	first, last := line.points[0], line.points[len(line.points)-1]
+	gap := math.Hypot(float64(last.X-first.X)*w, float64(last.Y-first.Y)*h)
+	if gap > max(closeGapDIP, closeGapLenRatio*line.length(baseW, baseH)) {
+		return false
+	}
+	// The common scale factors out of the shoelace sum.
+	var twiceArea float64
+	prev := last
+	for _, p := range line.points {
+		twiceArea += float64(prev.X)*float64(p.Y) - float64(p.X)*float64(prev.Y)
+		prev = p
+	}
+	return math.Abs(twiceArea)*w*h/2 >= closeMinAreaDIP2
 }
 
 type photoView struct {
@@ -263,15 +322,229 @@ func (line stroke) curve(quad func(Point, Point), end func(Point)) {
 	end(line.points[len(line.points)-1])
 }
 
+func selectionContours(b image.Rectangle, lines []stroke, baseFitWidth float32) []contour {
+	if len(lines) == 0 || b.Empty() || baseFitWidth <= 0 {
+		return nil
+	}
+	long := max(b.Dx(), b.Dy())
+	edge := min(960, max(480, long))
+	w, h := max(1, (b.Dx()*edge+long/2)/long), max(1, (b.Dy()*edge+long/2)/long)
+	// Rasterize only the photo, so even a brush centered on an edge leaves
+	// all four sides of the flood-fill padding empty.
+	mask := image.NewRGBA(image.Rect(0, 0, w, h))
+	dc := gg.NewContextForRGBA(mask)
+	dc.SetColor(color.White)
+	dc.SetLineCapRound()
+	dc.SetLineJoinRound()
+	dc.SetFillRule(gg.FillRuleWinding)
+	xy := func(p Point) (float64, float64) { return float64(p.X) * float64(w), float64(p.Y) * float64(h) }
+	type seed struct {
+		pt    Point
+		scale float32 // effective fitW * zoom in DIPs
+	}
+	var seeds []seed
+	for _, line := range lines {
+		fw, fh := line.fitDims(b, baseFitWidth)
+		if fw <= 0 || len(line.points) < 2 || line.length(fw, fh) < minStrokeLenDIP {
+			continue
+		}
+		eff := fw * max(1, line.zoom)
+		bw := brushWidthDIP * float64(w) / float64(eff)
+		dc.SetLineWidth(max(2, bw))
+		dc.MoveTo(xy(line.points[0]))
+		line.curve(func(a, b Point) {
+			x, y := xy(a)
+			u, v := xy(b)
+			dc.QuadraticTo(x, y, u, v)
+		}, func(p Point) { dc.LineTo(xy(p)) })
+		if line.isClosed(fw, fh) {
+			dc.ClosePath()
+			dc.FillPreserve()
+		}
+		dc.Stroke()
+		seeds = append(seeds, seed{pt: line.points[0], scale: eff / baseFitWidth})
+	}
+	inside := fillEnclosed(mask)
+	loops := traceContours(inside, w, h)
+	for i := range loops {
+		// Each continuous stroke belongs to the component containing its
+		// round start cap. Sample just inside the photo for clipped caps.
+		var best float32
+		for _, s := range seeds {
+			p := s.pt
+			dx, dy := .5/float32(w), .5/float32(h)
+			p.X, p.Y = min(1-dx, max(dx, p.X)), min(1-dy, max(dy, p.Y))
+			if loops[i].contains(p) {
+				best = max(best, s.scale)
+			}
+		}
+		if best > 0 {
+			loops[i].zoom = best
+		}
+	}
+	return loops
+}
+
+func (loop contour) contains(p Point) bool {
+	inside := false
+	a := loop.points[len(loop.points)-1]
+	for _, b := range loop.points {
+		if (a.Y > p.Y) != (b.Y > p.Y) && p.X < a.X+(p.Y-a.Y)*(b.X-a.X)/(b.Y-a.Y) {
+			inside = !inside
+		}
+		a = b
+	}
+	return inside
+}
+
+// Flood the four-connected exterior. Both the ink and every trapped
+// pocket of background are part of the selection.
+func fillEnclosed(mask *image.RGBA) []bool {
+	w, h := mask.Rect.Dx()+2*maskPadding, mask.Rect.Dy()+2*maskPadding
+	const (
+		inkPixel = 1
+		exterior = 2
+	)
+	grid := make([]byte, w*h)
+	for y := range mask.Rect.Dy() {
+		for x := range mask.Rect.Dx() {
+			if mask.Pix[y*mask.Stride+4*x+3] >= 128 {
+				grid[(y+maskPadding)*w+x+maskPadding] = inkPixel
+			}
+		}
+	}
+	// Keep only two breadth-first layers in memory.
+	front, next := []int{0}, []int{}
+	grid[0] = exterior
+	visit := func(i int) {
+		if grid[i] == 0 {
+			grid[i] = exterior
+			next = append(next, i)
+		}
+	}
+	for len(front) > 0 {
+		for _, i := range front {
+			if i%w > 0 {
+				visit(i - 1)
+			}
+			if i%w < w-1 {
+				visit(i + 1)
+			}
+			if i >= w {
+				visit(i - w)
+			}
+			if i < len(grid)-w {
+				visit(i + w)
+			}
+		}
+		front, next = next, front[:0]
+	}
+	inside := make([]bool, len(grid))
+	for i, v := range grid {
+		inside[i] = v != exterior
+	}
+	return inside
+}
+
+// Marching squares. Edges and corners run clockwise from top and top
+// left respectively. Enter each cell with the selection on the right.
+func traceContours(inside []bool, w, h int) []contour {
+	stride := w + 2*maskPadding
+	visited := make([]bool, len(inside))
+	var loops []contour
+	delta := [4]int{-stride, 1, stride, -1}
+	// Grid samples are pixel centers, so crossings lie between centers.
+	mid := [4]Point{{1, .5}, {1.5, 1}, {1, 1.5}, {.5, 1}}
+	for start := 0; start < len(inside)-stride-1; start++ {
+		// Every component has a left boundary entering from the bottom.
+		if visited[start] || inside[start+stride] || !inside[start+stride+1] {
+			continue
+		}
+		var points []Point
+		cell, entry := start, 2
+		for {
+			if entry == 2 {
+				visited[cell] = true
+			}
+			x := float32(cell%stride-maskPadding) + mid[entry].X
+			y := float32(cell/stride-maskPadding) + mid[entry].Y
+			points = append(points, Point{x, y})
+			corner := [4]bool{inside[cell], inside[cell+1], inside[cell+stride+1], inside[cell+stride]}
+			// At a saddle turn around the outside corner. This connects
+			// diagonal ink, matching the four-connected exterior flood.
+			exit := (entry + 3) % 4
+			if corner[(entry+2)%4] {
+				exit = (entry + 1) % 4
+			} else if corner[(entry+3)%4] {
+				exit = (entry + 2) % 4
+			}
+			cell += delta[exit]
+			entry = (exit + 2) % 4
+			if cell == start && entry == 2 {
+				break
+			}
+		}
+		// Taubin zero-shrinkage low-pass filter removes grid staircases on
+		// steep diagonals while preserving thin smear widths, followed by Chaikin.
+		smooth := chaikin(taubinSmooth(points, 8))
+		loop := contour{points: points[:0], zoom: 1}
+		a := smooth[len(smooth)-1]
+		for i, b := range smooth {
+			c := smooth[(i+1)%len(smooth)]
+			cross := float64(b.X-a.X)*float64(c.Y-b.Y) - float64(b.Y-a.Y)*float64(c.X-b.X)
+			if math.Abs(cross) > 1e-4 {
+				loop.points = append(loop.points, Point{b.X / float32(w), b.Y / float32(h)})
+				a = b
+			}
+		}
+		if len(loop.points) >= 3 {
+			loops = append(loops, loop)
+		}
+	}
+	return loops
+}
+
+func taubinSmooth(points []Point, iterations int) []Point {
+	n := len(points)
+	if n < 4 {
+		return points
+	}
+	src := append([]Point(nil), points...)
+	dst := make([]Point, n)
+	step := func(in, out []Point, weight float32) {
+		for i := range n {
+			prev, cur, next := in[(i+n-1)%n], in[i], in[(i+1)%n]
+			mx, my := .5*(prev.X+next.X), .5*(prev.Y+next.Y)
+			out[i] = Point{cur.X + weight*(mx-cur.X), cur.Y + weight*(my-cur.Y)}
+		}
+	}
+	for range iterations {
+		step(src, dst, 0.50)
+		step(dst, src, -0.52)
+	}
+	return src
+}
+
+func chaikin(points []Point) []Point {
+	out := make([]Point, 0, 2*len(points))
+	a := points[len(points)-1]
+	for _, b := range points {
+		out = append(out, Point{.75*a.X + .25*b.X, .75*a.Y + .25*b.Y},
+			Point{.25*a.X + .75*b.X, .25*a.Y + .75*b.Y})
+		a = b
+	}
+	return out
+}
+
 func compositeImage(img image.Image, lines []stroke, baseFitWidth float32) ([]byte, error) {
 	b := img.Bounds()
 	if b.Empty() || baseFitWidth <= 0 {
 		return nil, errors.New("无效图片尺寸")
 	}
 	w, h := b.Dx(), b.Dy()
-	if max(w, h) > 1600 {
+	if max(w, h) > exportMaxEdge {
 		side := max(w, h)
-		w, h = max(1, (w*1600+side/2)/side), max(1, (h*1600+side/2)/side)
+		w, h = max(1, (w*exportMaxEdge+side/2)/side), max(1, (h*exportMaxEdge+side/2)/side)
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.Draw(dst, dst.Bounds(), image.Black, image.Point{}, draw.Src)
@@ -280,17 +553,13 @@ func compositeImage(img image.Image, lines []stroke, baseFitWidth float32) ([]by
 	dc.SetLineCapRound()
 	dc.SetLineJoinRound()
 	xy := func(pt Point) (float64, float64) { return float64(pt.X) * float64(w), float64(pt.Y) * float64(h) }
-	for _, line := range lines {
-		if len(line.points) < 2 {
-			continue
+	for _, loop := range selectionContours(b, lines, baseFitWidth) {
+		scale := float64(w) / (float64(baseFitWidth) * float64(max(0.01, loop.zoom)))
+		dc.MoveTo(xy(loop.points[0]))
+		for _, pt := range loop.points[1:] {
+			dc.LineTo(xy(pt))
 		}
-		scale := float64(w) / (float64(baseFitWidth) * float64(max(1, line.zoom)))
-		dc.MoveTo(xy(line.points[0]))
-		line.curve(func(a, b Point) {
-			x, y := xy(a)
-			u, v := xy(b)
-			dc.QuadraticTo(x, y, u, v)
-		}, func(p Point) { dc.LineTo(xy(p)) })
+		dc.ClosePath()
 		dc.SetColor(color.NRGBA{255, 255, 255, 235})
 		dc.SetLineWidth(max(2.0, 10*scale))
 		dc.StrokePreserve()
@@ -299,6 +568,6 @@ func compositeImage(img image.Image, lines []stroke, baseFitWidth float32) ([]by
 		dc.Stroke()
 	}
 	var buf bytes.Buffer
-	err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 85})
+	err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: exportJPEGQuality})
 	return buf.Bytes(), err
 }

@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/draw"
 	"image/jpeg"
 	"image/png"
 	"net/http"
@@ -104,7 +107,7 @@ func TestClientFlow(t *testing.T) {
 			t.Error("bad translation request", err)
 		}
 		cfg, err := jpeg.DecodeConfig(bytes.NewReader(in.JPEG))
-		if err != nil || cfg.Height != 1600 {
+		if err != nil || cfg.Height != 1280 {
 			t.Errorf("JPEG %+v %v", cfg, err)
 		}
 		json.NewEncoder(w).Encode(record)
@@ -142,7 +145,7 @@ func TestClientFlow(t *testing.T) {
 	d.tap("变焦")
 	d.tap("快门")
 	d.wait()
-	d.shows("重拍", "单指圈选 · 双指缩放移动")
+	d.shows("重拍", "圈出或涂抹要翻译的文字")
 	d.FingerDown(ui.Point{X: 160, Y: 183})
 	d.FingerMove(ui.Point{X: 230, Y: 195})
 	d.FingerMove(ui.Point{X: 230, Y: 440})
@@ -183,7 +186,7 @@ func TestClientFlow(t *testing.T) {
 		t.Fatal("mouse drag", a.lines)
 	}
 	d.tap("撤销")
-	d.shows("单指圈选 · 双指缩放移动")
+	d.shows("圈出或涂抹要翻译的文字")
 	d.tap("重拍")
 	d.tap("历史")
 	d.wait()
@@ -288,7 +291,7 @@ func TestRecoveryAndRevocation(t *testing.T) {
 	mark()
 	mark()
 	d.tap("清空")
-	d.shows("单指圈选 · 双指缩放移动")
+	d.shows("圈出或涂抹要翻译的文字")
 	mark()
 	d.tap("譯")
 	d.wait()
@@ -341,11 +344,54 @@ func TestCameraSurfaceGeometry(t *testing.T) {
 	check(ui.Rect{W: 390, H: 844})
 	a.zoom.Set(true)
 	check(ui.Rect{X: -195, Y: -422, W: 780, H: 1688})
+	a.hwZoom.Set(true)
+	check(ui.Rect{W: 390, H: 844})
+	a.hwZoom.Set(false)
 	d.SetInsets(32, 0, 24, 0)
 	check(ui.Rect{X: -195, Y: 32 - 394, W: 780, H: 1576})
 	d.SetInsets(0, 0, 0, 0)
 	a.zoom.Set(false)
 	check(ui.Rect{W: 390, H: 844})
+}
+
+func TestCaptureFrame(t *testing.T) {
+	img := image.NewGray(image.Rect(0, 0, 300, 400))
+	for _, tc := range []struct {
+		album, zoom bool
+		applied     float64
+		width       int
+	}{
+		{false, true, 2, 300},
+		{false, true, 1.9, 300},
+		{false, true, 1, 150},
+		{false, false, 1, 300},
+		{true, true, 0, 300},
+	} {
+		got := captureFrame(img, tc.album, tc.zoom, tc.applied)
+		if got.Bounds().Dx() != tc.width || got.Bounds().Dy() != tc.width*4/3 {
+			t.Errorf("capture %+v yielded %v", tc, got.Bounds())
+		}
+	}
+}
+
+func TestFocusPoint(t *testing.T) {
+	for _, tc := range []struct{ box, frame ui.Rect }{
+		{ui.Rect{W: 390, H: 844}, ui.Rect{Y: 162, W: 390, H: 520}},
+		{ui.Rect{W: 844, H: 390}, ui.Rect{X: 162, W: 520, H: 390}},
+	} {
+		if r := fit3x4(tc.box); r != tc.frame {
+			t.Fatal(r)
+		}
+		first := focusPoint(tc.box, 0, 0)
+		last := focusPoint(tc.box, tc.box.W, tc.box.H)
+		if first.X*tc.box.W != tc.frame.X+34 || first.Y*tc.box.H != tc.frame.Y+34 ||
+			last.X*tc.box.W != tc.frame.X+tc.frame.W-34 || last.Y*tc.box.H != tc.frame.Y+tc.frame.H-34 {
+			t.Fatal("focus outside inset", first, last)
+		}
+		if p := focusPoint(tc.box, tc.box.W/2, tc.box.H/2); p != (Point{.5, .5}) {
+			t.Fatal(p)
+		}
+	}
 }
 
 func TestCameraUnavailable(t *testing.T) {
@@ -375,10 +421,75 @@ func frozenDriver(t *testing.T) (*app, *driver) {
 	return a, mount(t, a)
 }
 
+func TestSelectionHistory(t *testing.T) {
+	a := newApp(config{})
+	img := image.NewRGBA(image.Rect(0, 0, 390, 520))
+	draw.Draw(img, img.Bounds(), image.NewUniform(color.Gray{200}), image.Point{}, draw.Src)
+	a.photo = newPhoto(img)
+	a.page.Set(frozen)
+	d := mount(t, a)
+	check := func(n, loops int) {
+		t.Helper()
+		if len(a.lines) != n || a.count.Peek() != n || len(a.contours) != loops {
+			t.Fatalf("got %d lines, count %d, %d contours", len(a.lines), a.count.Peek(), len(a.contours))
+		}
+		if d.HasText("圈出或涂抹要翻译的文字") != (n == 0) {
+			t.Fatal(d.Texts())
+		}
+		for _, name := range []string{"撤销", "清空", "譯"} {
+			if button, ok := d.AccessByRole(ui.RoleButton, name); !ok || button.Disabled != (n == 0) {
+				t.Fatalf("button %s found=%v disabled=%v, lines=%d", name, ok, button.Disabled, n)
+			}
+		}
+	}
+	check(0, 0)
+	start := ui.Point{X: 100, Y: 350}
+	d.FingerDown(start)
+	d.FingerUp(ui.Point{X: 107, Y: 350})
+	d.Touch(1, ui.TouchBegan, start)
+	d.Touch(1, ui.TouchEnded, ui.Point{X: 103, Y: 354})
+	check(0, 0)
+	d.Drag(start, ui.Point{X: 290, Y: 350})
+	check(1, 1)
+	first := &a.contours[0].points[0]
+	d.Pinch(ui.Point{X: 195, Y: 422}, 2)
+	d.Pinch(ui.Point{X: 205, Y: 422}, 1.1)
+	if &a.contours[0].points[0] != first {
+		t.Fatal("rebuilt contours while zooming")
+	}
+	d.tap("复位")
+	at := func(y int) uint8 { return color.GrayModel.Convert(d.Image().At(195, y)).(color.Gray).Y }
+	wash := at(350)
+	if wash >= 200 || wash < 145 {
+		t.Fatalf("expected translucent wash, got %d", wash)
+	}
+	d.Drag(start, ui.Point{X: 290, Y: 350})
+	check(2, 1)
+	if got := at(350); got != wash {
+		t.Fatalf("overlapping wash changed from %d to %d", wash, got)
+	}
+	d.Drag(ui.Point{X: 100, Y: 500}, ui.Point{X: 290, Y: 500})
+	check(3, 2)
+	if err := d.Click("撤销"); err != nil {
+		t.Fatal(err)
+	}
+	check(2, 1)
+	if got := at(500); got != 200 {
+		t.Fatal("undo left selection", got)
+	}
+	if err := d.Click("清空"); err != nil {
+		t.Fatal(err)
+	}
+	check(0, 0)
+	if got := at(350); got != 200 {
+		t.Fatal("clear left selection", got)
+	}
+}
+
 func TestFrozenGestures(t *testing.T) {
 	a, d := frozenDriver(t)
 	tt := d.Tester
-	d.shows("单指圈选 · 双指缩放移动")
+	d.shows("圈出或涂抹要翻译的文字")
 	tt.Touch(1, ui.TouchBegan, ui.Point{X: 140, Y: 422})
 	tt.Touch(1, ui.TouchMoved, ui.Point{X: 145, Y: 422})
 	if len(a.lines) != 1 {
@@ -426,7 +537,7 @@ func TestFrozenGestures(t *testing.T) {
 	if a.viewport.Peek() != (photoView{scale: 1}) {
 		t.Fatal(a.viewport.Peek())
 	}
-	d.shows("单指圈选 · 双指缩放移动")
+	d.shows("圈出或涂抹要翻译的文字")
 	// Travel, not displacement, decides whether to keep an intentional mark.
 	p := ui.Point{X: 150, Y: 410}
 	tt.Touch(1, ui.TouchBegan, p)

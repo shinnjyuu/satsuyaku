@@ -9,25 +9,127 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 )
 
+func ellipse(cx, cy, rx, ry, cut float64) stroke {
+	line := stroke{zoom: 1}
+	for i := range 65 {
+		angle := cut + (2*math.Pi-2*cut)*float64(i)/64
+		line.points = append(line.points, Point{float32(cx + rx*math.Cos(angle)), float32(cy + ry*math.Sin(angle))})
+	}
+	return line
+}
+
+func TestSelectionContours(t *testing.T) {
+	bounds := image.Rect(0, 0, 800, 800)
+	one := func(lines ...stroke) contour {
+		t.Helper()
+		loops := selectionContours(bounds, lines, 400)
+		if len(loops) != 1 || len(loops[0].points) < 3 {
+			t.Fatalf("want one outer boundary, got %d", len(loops))
+		}
+		return loops[0]
+	}
+	for _, cut := range []float64{0, math.Asin(15.0 / 120)} {
+		// A tall column and a C with a 30 DIP gap, wider than the brush.
+		column := ellipse(.5, .5, .14, .3, cut)
+		if !column.isClosed(400, 400) {
+			t.Fatal("did not close column", cut)
+		}
+		loop := one(column)
+		if !loop.contains(Point{.5, .5}) || !loop.contains(Point{.64, .5}) || loop.contains(Point{.7, .5}) {
+			t.Fatal("column coverage", cut)
+		}
+	}
+	if ellipse(.5, .5, .05, .05, 0).isClosed(400, 400) || ellipse(.5, .5, .2, .2, 1).isClosed(400, 400) {
+		t.Fatal("closed a small or wide-open stroke")
+	}
+	if !ellipse(.5, .5, .05, .05, 0).isClosed(400, 400*3) {
+		t.Fatal("area must include fit height")
+	}
+	// A 60 DIP gap exceeds the fixed threshold but fits the length rule.
+	if !ellipse(.5, .5, .3, .3, math.Asin(30.0/120)).isClosed(400, 400) {
+		t.Fatal("ignored relative closure threshold")
+	}
+	short := stroke{points: []Point{{.5, .5}, {.515625, .5}}}
+	if len(selectionContours(bounds, []stroke{short}, 256)) != 0 {
+		t.Fatal("4 DIP stub entered mask")
+	}
+	short.zoom = 2
+	if short.length(256, 256) != 8 || len(selectionContours(bounds, []stroke{short}, 256)) != 1 {
+		t.Fatal("8 DIP stroke discarded at 2x")
+	}
+	smear := stroke{points: []Point{{.25, .5}, {.75, .5}}, zoom: 1}
+	for _, z := range []float32{1, 2} {
+		smear.zoom = z
+		loop := one(smear)
+		r := float32(12) / 400 / z
+		if loop.zoom != z || !loop.contains(Point{.5, .5 + .9*r}) || loop.contains(Point{.5, .5 + 1.1*r}) ||
+			!loop.contains(Point{.25 - .9*r, .5}) || loop.contains(Point{.25 - .9*r, .5 + .9*r}) {
+			t.Fatalf("wrong band width or round cap at %.0fx", z)
+		}
+	}
+	// A loop with a tail cannot close by endpoint distance. Only the
+	// exterior flood can remove its trapped, unpainted background.
+	nine := ellipse(.5, .35, .18, .18, 0)
+	nine.points = append(nine.points, Point{.68, .9})
+	merged := one(nine, smear)
+	if nine.isClosed(400, 400) || !merged.contains(Point{.5, .35}) || merged.zoom != 2 {
+		t.Fatal("hole or wrong zoom on merged strokes")
+	}
+}
+
+func TestSelectionEdgesAndSaddles(t *testing.T) {
+	// A diagonal contact must stay connected with no repeated vertex.
+	mask := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	mask.Set(0, 0, color.White)
+	mask.Set(1, 1, color.White)
+	loops := traceContours(fillEnclosed(mask), 2, 2)
+	if len(loops) != 1 {
+		t.Fatal("split saddle", len(loops))
+	}
+	seen := map[Point]bool{}
+	for _, pt := range loops[0].points {
+		if seen[pt] || pt.X < 0 || pt.X > 1 || pt.Y < 0 || pt.Y > 1 {
+			t.Fatal(pt)
+		}
+		seen[pt] = true
+	}
+	for _, size := range []int{100, 400, 2000} {
+		lines := []stroke{{points: []Point{{0, 0}, {1, 0}}, zoom: 3}}
+		loops := selectionContours(image.Rect(0, 0, size, size/2), lines, 400)
+		if len(loops) != 1 || loops[0].zoom != 3 || !loops[0].contains(Point{.5, .01}) {
+			t.Fatal("edge stroke", size)
+		}
+	}
+}
+
 func TestCompositeImage(t *testing.T) {
 	img := image.NewRGBA(image.Rect(20, 10, 2020, 1010))
 	draw.Draw(img, img.Bounds(), image.NewUniform(color.Gray{128}), image.Point{}, draw.Src)
-	c, err := compositeImage(img, []stroke{{points: []Point{{.1, .5}, {.5, .5}, {.9, .5}}}}, 400)
+	lines := []stroke{ellipse(.22, .5, .1, .27, 0), {points: []Point{{.45, .5}, {.9, .5}}}}
+	c, err := compositeImage(img, lines, 400)
 	if err != nil {
 		t.Fatal(err)
 	}
 	out, err := jpeg.Decode(bytes.NewReader(c))
-	if err != nil || out.Bounds() != image.Rect(0, 0, 1600, 800) {
+	if err != nil || out.Bounds() != image.Rect(0, 0, 1280, 640) {
 		t.Fatal("wrong JPEG dimensions", err)
 	}
-	at := func(y int) uint8 { return color.GrayModel.Convert(out.At(800, y)).(color.Gray).Y }
-	if at(400) > 25 || at(415) < 220 || at(451) < 125 || at(451) > 131 {
-		t.Errorf("core %d outline %d photo %d", at(400), at(415), at(451))
+	at := func(x, y int) uint8 { return color.GrayModel.Convert(out.At(x, y)).(color.Gray).Y }
+	for _, p := range []image.Point{{282, 320}, {282, 180}, {800, 320}, {900, 330}, {800, 400}} {
+		if got := at(p.X, p.Y); got != 128 {
+			t.Errorf("tinted photo at %v: %d", p, got)
+		}
+	}
+	for _, edge := range []image.Point{{282, 110}, {800, 282}, {800, 358}} {
+		if at(edge.X, edge.Y) > 30 || at(edge.X, edge.Y-12) < 215 || at(edge.X, edge.Y+12) < 215 {
+			t.Errorf("missing core or halo at %v: %d %d %d", edge, at(edge.X, edge.Y), at(edge.X, edge.Y-12), at(edge.X, edge.Y+12))
+		}
 	}
 	if img.RGBAAt(1020, 510).R != 128 {
 		t.Error("modified photo")
@@ -172,12 +274,12 @@ func TestPhotoViewBounds(t *testing.T) {
 }
 
 func TestCompositeStrokeZoom(t *testing.T) {
-	// On a 1200px export of a 600px fit, 1x -> 10px, 3x -> 3.33px, 5x -> 2px black core.
-	img := image.NewRGBA(image.Rect(0, 0, 1200, 240))
+	// At a 600 DIP fit, each 1x edge has a 10px core, 2x has 5px.
+	img := image.NewRGBA(image.Rect(0, 0, 1200, 320))
 	draw.Draw(img, img.Bounds(), image.White, image.Point{}, draw.Src)
 	var lines []stroke
-	for i, z := range []float32{1, 3, 5} {
-		y := float32(40+i*80) / 240
+	for i, z := range []float32{1, 2, 3, 5} {
+		y := float32(40+i*80) / 320
 		lines = append(lines, stroke{points: []Point{{.1, y}, {.9, y}}, zoom: z})
 	}
 	data, err := compositeImage(img, lines, 600)
@@ -190,14 +292,48 @@ func TestCompositeStrokeZoom(t *testing.T) {
 	}
 	width := func(center int) int {
 		n := 0
-		for y := center - 12; y <= center+12; y++ {
+		for y := center - 36; y < center; y++ {
 			if color.GrayModel.Convert(out.At(600, y)).(color.Gray).Y < 128 {
 				n++
 			}
 		}
 		return n
 	}
-	if !(width(40) > width(120) && width(120) > width(200) && width(200) >= 1) {
-		t.Fatal(width(40), width(120), width(200))
+	for i, want := range []int{10, 5, 3, 2} {
+		if got := width(40 + 80*i); got < want-1 || got > want+1 {
+			t.Errorf("core %d: got %dpx, want about %dpx", i, got, want)
+		}
+	}
+}
+
+func TestSelectionContourResizeInvariance(t *testing.T) {
+	b := image.Rect(0, 0, 1200, 1600)
+	// A smear stroke and a near-closed loop recorded at portrait fitW=360.
+	lines := []stroke{
+		{points: []Point{{.15, .20}, {.85, .20}}, zoom: 1, fitW: 360},
+		{points: []Point{{.25, .45}, {.75, .45}, {.75, .65}, {.25, .65}, {.25, .52}}, zoom: 1, fitW: 360},
+	}
+	portrait := selectionContours(b, lines, 360)
+	resized := selectionContours(b, lines, 720)
+	if len(portrait) != 2 || len(resized) != len(portrait) {
+		t.Fatalf("contours: portrait=%d resized=%d, want 2 each", len(portrait), len(resized))
+	}
+	for i := range portrait {
+		if len(portrait[i].points) != len(resized[i].points) {
+			t.Fatalf("loop %d vertex count changed after resize: %d vs %d", i, len(portrait[i].points), len(resized[i].points))
+		}
+	}
+	img := image.NewRGBA(b)
+	draw.Draw(img, b, image.White, image.Point{}, draw.Src)
+	jpgA, err := compositeImage(img, lines, 360)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jpgB, err := compositeImage(img, lines, 720)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(jpgA, jpgB) {
+		t.Fatal("exported composite JPEG changed when baseFitWidth changed after stroke capture")
 	}
 }

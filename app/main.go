@@ -16,7 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var Version = "0.2.1"
+var Version = "0.3.0"
 
 const defaultURL = "https://satsuyaku.shenshou.site"
 const mobileOS = runtime.GOOS == "android" || runtime.GOOS == "ios"
@@ -101,11 +101,14 @@ type app struct {
 	lang, custom                     *ui.Signal[string]
 	message, toast                   *ui.Signal[string]
 	connecting, language, busy, zoom *ui.Signal[bool]
+	hwZoom                           *ui.Signal[bool]
 	hideToast                        func()
 	photo                            *photo
 	flash                            time.Time
 	viewport                         *ui.Signal[photoView]
 	lines                            []stroke
+	contours                         []contour
+	baseFitWidth                     float32
 	count                            *ui.Signal[int]
 	answer                           translation
 	problem                          *apiError
@@ -143,6 +146,7 @@ func newApp(cfg config) *app {
 		language:   ui.NewSignal(false),
 		busy:       ui.NewSignal(false),
 		zoom:       ui.NewSignal(false),
+		hwZoom:     ui.NewSignal(false),
 		viewport:   ui.NewSignal(photoView{scale: 1}),
 		count:      ui.NewSignal(0),
 		updates:    githubUpdater(),

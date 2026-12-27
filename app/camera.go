@@ -10,16 +10,20 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/camera"
 	"github.com/egoist/mygo/plugins/imagepicker"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/shinnjyuu/satsuyaku/app/internal/camview"
 )
+
+const hardwareZoomThreshold = 1.9
 
 func (a *app) resetPhoto() {
 	a.viewport.Set(photoView{scale: 1})
 	a.photo = nil
 	a.lines = nil
+	a.contours = nil
+	a.baseFitWidth = 0
 	a.count.Set(0)
 	a.answer = translation{}
 	a.problem = nil
@@ -28,7 +32,14 @@ func (a *app) resetPhoto() {
 
 func (a *app) retake() { a.resetPhoto(); a.page.Set(live) }
 
-func (a *app) capture(cam *camera.Camera, album bool) {
+func captureFrame(img image.Image, album, zoom bool, appliedZoom float64) image.Image {
+	if !album && zoom && appliedZoom < hardwareZoomThreshold {
+		return centerCrop(img)
+	}
+	return img
+}
+
+func (a *app) capture(cam *camview.Camera, album bool) {
 	if a.busy.Peek() {
 		return
 	}
@@ -36,6 +47,7 @@ func (a *app) capture(cam *camera.Camera, album bool) {
 	zoom, win := a.zoom.Peek(), a.win
 	a.work(func(ctx context.Context, _ api, post postFunc) {
 		var img image.Image
+		var appliedZoom float64
 		var err error
 		switch {
 		case album:
@@ -50,7 +62,7 @@ func (a *app) capture(cam *camera.Camera, album bool) {
 			}
 		case cam != nil:
 			var path string
-			path, err = cam.TakePhoto(ctx)
+			path, appliedZoom, err = cam.TakePhoto(ctx)
 			if err == nil {
 				img, err = readPhoto(path, true)
 			}
@@ -59,10 +71,7 @@ func (a *app) capture(cam *camera.Camera, album bool) {
 		}
 		var captured *photo
 		if err == nil && img != nil {
-			if !album && zoom {
-				img = centerCrop(img)
-			}
-			captured = newPhoto(img)
+			captured = newPhoto(captureFrame(img, album, zoom, appliedZoom))
 		}
 		post(func() {
 			a.busy.Set(false)
@@ -103,7 +112,7 @@ func (a *app) cameraView(mode screen) {
 					})
 				})
 				ui.Show(func() bool { return a.viewport.Get().scale <= 1.02 && a.count.Get() == 0 }, func() {
-					text("单指圈选 · 双指缩放移动", 12.5, white).IgnoreInput(true).Style(glass, s.Padding(7, 14))
+					text("圈出或涂抹要翻译的文字", 12.5, white).IgnoreInput(true).Style(glass, s.Padding(7, 14))
 				})
 			})
 			if !a.flash.IsZero() {
@@ -124,13 +133,12 @@ func (a *app) cameraView(mode screen) {
 	})
 }
 
-// Center a non-shrinking native surface so the clip shows its middle half
-// at 2×, including when the viewport changes size or safe area.
+// Only enlarge the surface when the camera cannot provide 2× itself.
 func (a *app) cameraSurface(view ui.NativeWebView) {
 	size, safe := ui.Current().Size(), ui.Current().SafeArea()
 	ui.Box().Style(cover, s.Overflow(s.Clip)).Children(func() {
 		ui.WebView(view).Label("相机预览").Style(s.Position(s.Absolute), s.Dynamic(func() s.Attr {
-			if !a.zoom.Get() {
+			if !a.zoom.Get() || a.hwZoom.Get() {
 				return s.Of(fill, s.Left(0), s.Top(0))
 			}
 			window, in := size.Get(), safe.Get()
@@ -151,18 +159,94 @@ func (a *app) cameraUnavailable(retry func()) {
 	})
 }
 
+func fit3x4(box ui.Rect) ui.Rect {
+	w, h := 300, 400
+	if box.W > box.H {
+		w, h = h, w
+	}
+	return fitRect(box, &image.Gray{Rect: image.Rect(0, 0, w, h)})
+}
+
+func clampToFrame(frame ui.Rect, margin, x, y float32) (float32, float32) {
+	inset := func(p, start, size float32) float32 {
+		m := min(margin, size/2)
+		return min(start+size-m, max(start+m, p))
+	}
+	return inset(x, frame.X, frame.W), inset(y, frame.Y, frame.H)
+}
+
+func focusPoint(box ui.Rect, x, y float32) Point {
+	cx, cy := clampToFrame(fit3x4(box), 34, x, y)
+	return Point{(cx - box.X) / box.W, (cy - box.Y) / box.H}
+}
+
+func meterPoint(box ui.Rect, x, y float32) Point {
+	cx, cy := clampToFrame(fit3x4(box), 1, x, y)
+	return Point{(cx - box.X) / box.W, (cy - box.Y) / box.H}
+}
+
+func zoomRatio(zoom bool) float64 {
+	if zoom {
+		return 2
+	}
+	return 1
+}
+
+func (a *app) bindZoom(cam *camview.Camera) {
+	// Keep the surface fitted until CameraX actually reports a limit.
+	// A 1× reply alone says nothing about whether 2× is supported.
+	a.hwZoom.Set(true)
+	off := cam.OnZoom(func(desired, applied float64) {
+		if desired >= hardwareZoomThreshold {
+			a.hwZoom.Set(applied >= hardwareZoomThreshold)
+		}
+	})
+	ctx, cancel := context.WithCancel(a.ctx)
+	ui.OnCleanup(func() {
+		cancel()
+		off()
+		a.hwZoom.Set(false)
+	})
+	// Serialize native calls, coalescing toggles while a call is in flight.
+	requests := make(chan float64, 1)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ratio := <-requests:
+				_, _ = cam.SetZoom(ctx, ratio)
+			}
+		}
+	}()
+	ui.Effect(func() {
+		ratio := zoomRatio(a.zoom.Get())
+		select {
+		case <-requests:
+		default:
+		}
+		requests <- ratio
+	})
+}
+
 func (a *app) preview(retry func()) {
-	var cam *camera.Camera
+	var cam *camview.Camera
+	failed := ui.NewSignal(false)
 	if mobileOS {
 		var err error
 		if a.win != nil {
-			cam, err = camera.New(a.win, camera.Options{})
+			cam, err = camview.New(a.win, zoomRatio(a.zoom.Peek()))
 		}
 		if err != nil || cam == nil {
 			a.cameraUnavailable(retry)
 			return
 		}
-		ui.OnCleanup(cam.Destroy)
+		offErr := cam.OnError(func(string) { failed.Set(true) })
+		ui.OnCleanup(func() {
+			offErr()
+			cam.Destroy()
+		})
+		a.bindZoom(cam)
 		a.cameraSurface(cam)
 	} else {
 		img := sample()
@@ -175,27 +259,60 @@ func (a *app) preview(retry func()) {
 		ui.Effect(func() { a.zoom.Get(); preview.Repaint() })
 	}
 	focus := Point{.5, .46}
+	var focusTime time.Time
 	hud := ui.Box().Key("af").Style(cover)
 	hud.OnPointer(func(e ui.PointerEvent) {
 		if e.Kind == ui.PointerPress {
 			r := hud.Bounds()
-			focus = Point{e.X / r.W, e.Y / r.H}
+			if r.W <= 0 || r.H <= 0 {
+				return
+			}
+			// Pointer positions are local to the HUD, including letterbox bars.
+			r.X, r.Y = 0, 0
+			focus = focusPoint(r, e.X, e.Y)
+			focusTime = a.c.Now()
 			hud.Repaint()
+			if cam != nil {
+				pt := meterPoint(r, e.X, e.Y)
+				if a.zoom.Peek() && !a.hwZoom.Peek() {
+					pt = Point{.25 + pt.X/2, .25 + pt.Y/2}
+				}
+				go cam.Focus(a.ctx, pt.X, pt.Y)
+			}
 		}
 	}).Draw(func(p *ui.Painter, r ui.Rect) {
-		x, y := r.X+focus.X*r.W, r.Y+focus.Y*r.H
+		if r.W <= 0 || r.H <= 0 {
+			return
+		}
+		// Re-clamp after an orientation or safe-area change.
+		pt := focusPoint(r, r.X+focus.X*r.W, r.Y+focus.Y*r.H)
+		x, y := r.X+pt.X*r.W, r.Y+pt.Y*r.H
+		scale, opacity := float32(1), float32(1)
+		if t := p.Now().Sub(focusTime).Seconds() / .22; !focusTime.IsZero() && t < 1 {
+			scale += .28 * float32((1-t)*(1-t))
+			opacity -= .35 * float32(math.Sin(math.Pi*t))
+			p.RepaintNext()
+		}
+		// Limit the pulse at the frame edges so brackets stay over the preview.
+		frame := fit3x4(r)
+		clearance := min(x-frame.X, frame.X+frame.W-x, y-frame.Y, frame.Y+frame.H-y)
+		scale = max(0, min(scale, (clearance-1.5)/32))
+		outer, inner := 32*scale, 20*scale
 		var brackets ui.Path
 		for _, i := range []float32{-1, 1} {
 			for _, j := range []float32{-1, 1} {
-				brackets.MoveTo(x+i*20, y+j*32).LineTo(x+i*32, y+j*32).LineTo(x+i*32, y+j*20)
+				brackets.MoveTo(x+i*inner, y+j*outer).LineTo(x+i*outer, y+j*outer).LineTo(x+i*outer, y+j*inner)
 			}
 		}
-		p.StrokePath(&brackets, 3, s.RGBA(0, 0, 0, .23))
-		p.StrokePath(&brackets, 1.5, white)
+		p.StrokePath(&brackets, 3, s.RGBA(0, 0, 0, .23*opacity))
+		p.StrokePath(&brackets, 1.5, s.RGBA(255, 255, 255, opacity))
 		p.Fill(ui.Rect{X: x - 1.5, Y: y - 1.5, W: 3, H: 3}, white, 2)
 	})
 	a.topBar(true)
 	a.bottomBar(true, cam, nil)
+	if mobileOS {
+		ui.Show(failed.Get, func() { a.cameraUnavailable(retry) })
+	}
 }
 
 func (a *app) topBar(isLive bool) {
@@ -219,7 +336,7 @@ func (a *app) topBar(isLive bool) {
 	})
 }
 
-func (a *app) bottomBar(isLive bool, cam *camera.Camera, goFn func()) {
+func (a *app) bottomBar(isLive bool, cam *camview.Camera, goFn func()) {
 	safe := a.c.SafeArea()
 	ui.Box().IgnoreInput(true).Style(s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0), s.Height(190)).Draw(func(p *ui.Painter, r ui.Rect) {
 		p.FillGradient(r, ui.LinearGradient{From: s.Transparent, To: s.RGBA(0, 0, 0, .46), Angle: 180}, 0)
@@ -261,7 +378,14 @@ func (a *app) bottomBar(isLive bool, cam *camera.Camera, goFn func()) {
 	})
 }
 
-func (a *app) trim(n int) { a.lines = a.lines[:max(0, n)]; a.count.Set(len(a.lines)) }
+func (a *app) trim(n int) {
+	a.lines = a.lines[:max(0, n)]
+	a.contours = nil
+	if len(a.lines) != 0 {
+		a.contours = selectionContours(a.photo.img.Bounds(), a.lines, a.baseFitWidth)
+	}
+	a.count.Set(len(a.lines))
+}
 
 func fitRect(box ui.Rect, img image.Image) ui.Rect {
 	b := img.Bounds()
@@ -277,6 +401,7 @@ func fitRect(box ui.Rect, img image.Image) ui.Rect {
 
 func (a *app) annotated(active bool) ui.Element {
 	photo := a.photo
+	drawing := -1
 	el := ui.Box().Key("ink").Style(cover)
 	ui.Effect(func() { a.count.Get(); a.viewport.Get(); el.Repaint() })
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
@@ -287,16 +412,29 @@ func (a *app) annotated(active bool) ui.Element {
 			p.Image(photo.bitmap, r, ui.FillBox)
 			p.Clip(r, 0, func() {
 				xy := func(pt Point) (float32, float32) { return r.X + pt.X*r.W, r.Y + pt.Y*r.H }
-				for _, line := range a.lines {
+				if len(a.contours) > 0 {
+					var settledPath ui.Path
+					for _, loop := range a.contours {
+						settledPath.MoveTo(xy(loop.points[0]))
+						for _, pt := range loop.points[1:] {
+							settledPath.LineTo(xy(pt))
+						}
+						settledPath.Close()
+					}
+					p.FillPath(&settledPath, s.RGBA(10, 10, 10, selectionWashAlpha))
+					p.StrokePath(&settledPath, 10, s.RGBA(255, 255, 255, .94))
+					p.StrokePath(&settledPath, 5, s.RGB(10, 10, 10))
+				}
+				if drawing >= 0 && drawing < len(a.lines) {
+					line := a.lines[drawing]
 					if len(line.points) < 2 {
-						continue
+						return
 					}
 					var path ui.Path
 					path.MoveTo(xy(line.points[0]))
 					line.curve(func(a, b Point) { x, y := xy(a); u, v := xy(b); path.QuadTo(x, y, u, v) }, func(pt Point) { path.LineTo(xy(pt)) })
 					ratio := v.scale / max(1, line.zoom)
-					p.StrokePath(&path, 10*ratio, s.RGBA(255, 255, 255, .92))
-					p.StrokePath(&path, 5*ratio, s.RGB(10, 10, 10))
+					p.StrokePath(&path, brushWidthDIP*ratio, s.RGBA(10, 10, 10, selectionWashAlpha))
 				}
 			})
 		})
@@ -314,10 +452,22 @@ func (a *app) annotated(active bool) ui.Element {
 		a.viewport.Set(a.viewport.Peek().transform(box, base, from, to, factor))
 	}
 
-	drawing := -1
 	finish := func(cancel bool) {
-		if drawing >= 0 && drawing == len(a.lines)-1 && (cancel || len(a.lines[drawing].points) < 2) {
-			a.trim(drawing)
+		if drawing >= 0 && drawing == len(a.lines)-1 {
+			_, base := bounds()
+			line := a.lines[drawing]
+			fw := line.fitW
+			if fw <= 0 {
+				fw = base.W
+			}
+			fh := fw * float32(photo.img.Bounds().Dy()) / float32(photo.img.Bounds().Dx())
+			if cancel || line.length(fw, fh) < minStrokeLenDIP {
+				a.lines = a.lines[:drawing]
+			} else {
+				a.baseFitWidth = base.W
+				a.trim(len(a.lines))
+			}
+			el.Repaint()
 		}
 		drawing = -1
 	}
@@ -339,8 +489,7 @@ func (a *app) annotated(active bool) ui.Element {
 				return
 			}
 			drawing = len(a.lines)
-			a.lines = append(a.lines, stroke{points: []Point{pt}, zoom: v.scale})
-			a.count.Set(len(a.lines))
+			a.lines = append(a.lines, stroke{points: []Point{pt}, zoom: max(1, v.scale), fitW: base.W})
 		} else if drawing >= 0 && drawing < len(a.lines) {
 			line := &a.lines[drawing]
 			if pt != line.points[len(line.points)-1] {

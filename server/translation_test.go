@@ -27,6 +27,7 @@ func mockDeepSeek(t *testing.T) http.HandlerFunc {
 		var in struct {
 			Model       string
 			Temperature float64
+			Thinking    struct{ Type string } `json:"thinking"`
 			Format      struct{ Type string } `json:"response_format"`
 			MaxTokens   int                   `json:"max_tokens"`
 			Messages    []struct {
@@ -36,6 +37,9 @@ func mockDeepSeek(t *testing.T) http.HandlerFunc {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Model != "deepseek-flash" {
 			t.Error("invalid chat body", err)
+		}
+		if in.Thinking.Type != "disabled" {
+			t.Errorf("thinking mode = %q, want disabled", in.Thinking.Type)
 		}
 		if in.MaxTokens != 0 {
 			if in.MaxTokens != 4 || len(in.Messages) != 1 || in.Messages[0].Role != "user" || string(in.Messages[0].Content) != `"ping"` {
