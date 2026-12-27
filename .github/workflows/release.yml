@@ -1,0 +1,108 @@
+name: Android release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (for example v0.1.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ inputs.tag || github.ref_name }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Validate release tag
+        run: |
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]] || exit 1
+      - name: Require persistent signing credentials
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MYGO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MYGO_ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          : "${ANDROID_KEYSTORE_BASE64:?Missing keystore}"
+          : "${ANDROID_KEY_ALIAS:?Missing key alias}"
+          : "${MYGO_ANDROID_KEYSTORE_PASSWORD:?Missing keystore password}"
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: |
+            app/go.sum
+            server/go.sum
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 build-tools;35.0.0 ndk;27.2.12479018'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build embedded console
+        working-directory: web
+        run: npm ci && npm run build
+      - name: Test server
+        working-directory: server
+        run: go test ./...
+      - name: Test client
+        working-directory: app
+        run: |
+          go vet ./...
+          go test ./...
+      - name: Package Android arm64
+        working-directory: app
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          MYGO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MYGO_ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MYGO_ANDROID_KEY_PASSWORD: ${{ secrets.MYGO_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          export MYGO_LDFLAGS="-X main.Version=${TAG#v}"
+          key="$RUNNER_TEMP/satsuyaku.jks"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$key")
+          test -s "$key"
+          jq --arg version "${TAG#v}" --arg path "$key" --arg alias "$ANDROID_KEY_ALIAS" \
+            '.version=$version | .android.keystore=$path | .android.keyAlias=$alias' mygo.json > build.json
+          mv build.json mygo.json
+          unset ANDROID_KEYSTORE_BASE64
+          go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.17 build -platform android/arm64
+          apk="satsuyaku-$TAG-android-arm64.apk"
+          cp "dist/android/satsuyaku-${TAG#v}.apk" "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
+          sha256sum "$apk" > SHA256SUMS
+      - name: Publish release assets
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          apk="satsuyaku-$TAG-android-arm64.apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$apk" SHA256SUMS --clobber
+          else
+            flags=()
+            if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$TAG" --verify-tag --generate-notes --title "$TAG" "${flags[@]}" "$apk" SHA256SUMS
+          fi

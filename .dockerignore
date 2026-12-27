@@ -1,0 +1,15 @@
+.git
+.github
+.env*
+**/.env*
+app
+prototype
+brand
+web/node_modules
+server/webdist
+**/*.apk
+**/*.aab
+**/*.jks
+**/*.keystore
+**/*.p12
+**/*.key

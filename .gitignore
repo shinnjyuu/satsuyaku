@@ -1,0 +1,12 @@
+node_modules/
+server/webdist/*
+!server/webdist/.gitkeep
+.env
+dist/
+build/
+*.exe
+*.apk
+*.aab
+*.jks
+*.keystore
+app/.mygo/

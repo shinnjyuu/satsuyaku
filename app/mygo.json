@@ -1,0 +1,17 @@
+{
+  "name": "撮訳",
+  "slug": "satsuyaku",
+  "identifier": "site.shenshou.satsuyaku",
+  "version": "0.1.0",
+  "icon": "resources/icon.png",
+  "android": {
+    "minSdk": 26,
+    "abis": ["arm64"],
+    "splash": "#000000",
+    "splashDark": "#000000",
+    "adaptiveIcon": {
+      "foreground": "resources/icon-foreground.png",
+      "background": "#0c0c0c"
+    }
+  }
+}
