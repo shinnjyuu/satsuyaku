@@ -22,11 +22,21 @@ import (
 	"golang.org/x/mod/semver"
 )
 
+var (
+	errAPKSize         = errors.New("安装包超过 128 MiB")
+	errUpdateHTTPS     = errors.New("更新地址必须使用 HTTPS")
+	errUpdateRedirects = errors.New("更新请求重定向过多")
+	errReleaseVersion  = errors.New("发布版本号无效")
+	errMissingAPK      = errors.New("新版本未提供适用的 arm64 或通用 APK")
+	errMissingChecksum = errors.New("SHA256SUMS 缺少有效的安装包校验值")
+	errIncompatibleAPK = errors.New("安装包不适用于此设备")
+	errIncompleteAPK   = errors.New("安装包下载不完整")
+	errAPKChecksum     = errors.New("安装包 SHA-256 校验失败")
+)
+
 const repo = "shinnjyuu/satsuyaku"
 
 const maxAPKBytes = 128 << 20
-
-var errAPKSize = errors.New("安装包超过 128 MiB")
 
 func updateDir() string { return filepath.Join(os.TempDir(), "satsuyaku-updates") }
 
@@ -95,7 +105,7 @@ func (u updater) validateURL(target *url.URL) error {
 	web, _ := url.Parse(u.webURL)
 	if target == nil || target.Hostname() == "" || target.User != nil ||
 		(target.Scheme != "https" && !(localMock(target) && (localMock(base) || localMock(web)))) {
-		return errors.New("更新地址必须使用 HTTPS")
+		return errUpdateHTTPS
 	}
 	return nil
 }
@@ -116,7 +126,7 @@ func (u updater) request(ctx context.Context, method, address string, stopAtTag 
 	client := *u.client
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
-			return errors.New("更新请求重定向过多")
+			return errUpdateRedirects
 		}
 		if err := u.validateURL(next.URL); err != nil {
 			return err
@@ -178,7 +188,7 @@ func (u updater) latest(ctx context.Context, installed string) (*release, error)
 		return nil, err
 	}
 	if !semver.IsValid(versionTag(r.Tag)) {
-		return nil, errors.New("发布版本号无效")
+		return nil, errReleaseVersion
 	}
 	if !newer(r.Tag, installed) {
 		return nil, nil
@@ -245,7 +255,7 @@ func (u updater) latestTag(ctx context.Context, address string) (string, error) 
 	}
 	tag, err := url.PathUnescape(strings.TrimRight(rawTag, "/"))
 	if err != nil || strings.Contains(tag, "/") || !semver.IsValid(versionTag(tag)) {
-		return "", errors.New("发布版本号无效")
+		return "", errReleaseVersion
 	}
 	return tag, nil
 }
@@ -330,7 +340,7 @@ func (u updater) loadNotes(ctx context.Context, address string, r *release) {
 
 func (u updater) validateAssets(r *release) error {
 	if r.apk.URL == "" {
-		return errors.New("新版本未提供适用的 arm64 或通用 APK")
+		return errMissingAPK
 	}
 	if r.apk.Size > maxAPKBytes {
 		return errAPKSize
@@ -367,7 +377,7 @@ func checksum(data []byte, name string) (string, error) {
 			return hash, nil
 		}
 	}
-	return "", errors.New("SHA256SUMS 缺少有效的安装包校验值")
+	return "", errMissingChecksum
 }
 
 func (u updater) expectedHash(ctx context.Context, r *release) (string, error) {
@@ -395,7 +405,7 @@ func (u updater) download(ctx context.Context, r *release, dest string, progress
 		return errAPKSize
 	}
 	if apkPriority(r.apk.Name) == 0 {
-		return errors.New("安装包不适用于此设备")
+		return errIncompatibleAPK
 	}
 	want, err := u.expectedHash(ctx, r)
 	if err != nil {
@@ -453,10 +463,10 @@ func (u updater) download(ctx context.Context, r *release, dest string, progress
 		}
 	}
 	if done == 0 || total > 0 && done != total {
-		return errors.New("安装包下载不完整")
+		return errIncompleteAPK
 	}
 	if want != "" && hex.EncodeToString(hash.Sum(nil)) != want {
-		return errors.New("安装包 SHA-256 校验失败")
+		return errAPKChecksum
 	}
 	if err = f.Close(); err != nil {
 		return err

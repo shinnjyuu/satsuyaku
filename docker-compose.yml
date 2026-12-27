@@ -32,7 +32,7 @@ services:
       ADMIN_PASS: ${ADMIN_PASS:?Set ADMIN_PASS in .env}
       JWT_SECRET: ${JWT_SECRET:-}
       DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
-      APP_VERSION: ${APP_VERSION:-0.3.1}
+      APP_VERSION: ${APP_VERSION:-0.4.0}
 
 volumes:
   mysql-data:

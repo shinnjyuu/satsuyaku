@@ -1,3 +1,5 @@
+import { localizeApiError, type Locale } from './i18n'
+
 export interface Session {
   token: string
   username: string
@@ -26,14 +28,23 @@ export interface Overview {
 }
 
 export interface Probe {
+  code?: string
   ok: boolean
   message: string
   status_code: number
   latency_ms: number
 }
 
-export function message(error: unknown) {
-  return error instanceof Error ? error.message : '请求失败，请重试'
+class ApiError extends Error {
+  constructor(message: string, readonly code?: string) {
+    super(message)
+  }
+}
+
+export function message(error: unknown, locale: Locale) {
+  const code = error instanceof ApiError ? error.code : undefined
+  const fallback = error instanceof Error && !(error instanceof TypeError || error instanceof SyntaxError) ? error.message : undefined
+  return localizeApiError(code, fallback, locale)
 }
 
 export function adminAPI(session?: Session, expired?: () => void) {
@@ -46,7 +57,7 @@ export function adminAPI(session?: Session, expired?: () => void) {
     })
     if (response.status === 401) expired?.()
     const result = await response.json()
-    if (!response.ok) throw new Error(result.error || result.message || '请求失败')
+    if (!response.ok) throw new ApiError(result.error || result.message, result.code)
     return result
   }
 

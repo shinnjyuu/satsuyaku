@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"image"
 	"math"
@@ -45,6 +44,7 @@ func (a *app) capture(cam *camview.Camera, album bool) {
 	}
 	a.busy.Set(true)
 	zoom, win := a.zoom.Peek(), a.win
+	m := a.tp()
 	a.work(func(ctx context.Context, _ api, post postFunc) {
 		var img image.Image
 		var appliedZoom float64
@@ -55,7 +55,7 @@ func (a *app) capture(cam *camview.Camera, album bool) {
 			if mobileOS {
 				paths, err = imagepicker.Pick(ctx, imagepicker.Options{Kind: imagepicker.Images, Limit: 1})
 			} else {
-				paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: "选择图片", Filters: []mygo.FileFilter{{Name: "图片", Extensions: []string{"jpg", "jpeg", "png", "webp"}}}})
+				paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: m.choosePhoto, Filters: []mygo.FileFilter{{Name: m.images, Extensions: []string{"jpg", "jpeg", "png", "webp"}}}})
 			}
 			if err == nil && len(paths) > 0 {
 				img, err = readPhoto(paths[0], mobileOS)
@@ -76,7 +76,7 @@ func (a *app) capture(cam *camview.Camera, album bool) {
 		post(func() {
 			a.busy.Set(false)
 			if err != nil {
-				a.notify("读取照片失败 · " + err.Error())
+				a.notify(a.tp().readFailed + localizeErrorText(err, a.peekLocale()))
 				return
 			}
 			if captured == nil {
@@ -93,6 +93,7 @@ func (a *app) capture(cam *camview.Camera, album bool) {
 }
 
 func (a *app) cameraView(mode screen) {
+	m := a.t()
 	ui.Box().Key("v-cam").Style(fill, s.Background(black), s.Overflow(s.Clip)).Children(func() {
 		if mode == live {
 			attempt := ui.NewSignal(0)
@@ -107,12 +108,12 @@ func (a *app) cameraView(mode screen) {
 			a.bottomBar(false, nil, func() { a.translate(canvas) })
 			ui.Row().PassThrough(true).Style(s.Position(s.Absolute), s.Top(func() float32 { return max(72, 118-a.c.SafeArea().Get().Top) }), s.Left(0), s.Right(0), center).Children(func() {
 				ui.Show(func() bool { return a.viewport.Get().scale > 1.02 }, func() {
-					button("b-reset-zoom", "复位", func() { a.viewport.Set(photoView{scale: 1}) }, glass, s.Height(32), s.Padding(0, 14)).Children(func() {
-						ui.Text(func() string { return fmt.Sprintf("%.1f× · 复位", a.viewport.Get().scale) }).Style(s.FontSize(12.5), s.TextColor(white))
+					button("b-reset-zoom", m.reset, func() { a.viewport.Set(photoView{scale: 1}) }, glass, s.Height(32), s.Padding(0, 14)).Children(func() {
+						ui.Text(func() string { return fmt.Sprintf("%.1f× · %s", a.viewport.Get().scale, m.reset) }).Style(s.FontSize(12.5), s.TextColor(white))
 					})
 				})
 				ui.Show(func() bool { return a.viewport.Get().scale <= 1.02 && a.count.Get() == 0 }, func() {
-					text("圈出或涂抹要翻译的文字", 12.5, white).IgnoreInput(true).Style(glass, s.Padding(7, 14))
+					text(m.hint, 12.5, white).IgnoreInput(true).Style(glass, s.Padding(7, 14))
 				})
 			})
 			if !a.flash.IsZero() {
@@ -137,7 +138,7 @@ func (a *app) cameraView(mode screen) {
 func (a *app) cameraSurface(view ui.NativeWebView) {
 	size, safe := ui.Current().Size(), ui.Current().SafeArea()
 	ui.Box().Style(cover, s.Overflow(s.Clip)).Children(func() {
-		ui.WebView(view).Label("相机预览").Style(s.Position(s.Absolute), s.Dynamic(func() s.Attr {
+		ui.WebView(view).Label(a.t().preview).Style(s.Position(s.Absolute), s.Dynamic(func() s.Attr {
 			if !a.zoom.Get() || a.hwZoom.Get() {
 				return s.Of(fill, s.Left(0), s.Top(0))
 			}
@@ -149,13 +150,14 @@ func (a *app) cameraSurface(view ui.NativeWebView) {
 }
 
 func (a *app) cameraUnavailable(retry func()) {
+	m := a.t()
 	ui.Column().Style(cover, center, s.Background(ink), s.Padding(24), s.Gap(18)).Children(func() {
-		text("无法访问相机，请检查相机权限或从相册选图", 14, white).Style(s.Width(s.Fill), s.TextAlign(s.Center))
-		pill("b-retry", "重试", 44, white, ink, retry).Disabled(a.busy)
+		text(m.unavailable, 14, white).Style(s.Width(s.Fill), s.TextAlign(s.Center))
+		pill("b-retry", m.retry, 44, white, ink, retry).Disabled(a.busy)
 	})
 	a.topBar(true)
 	ui.Row().Style(s.Position(s.Absolute), s.Bottom(46), s.Left(30)).Children(func() {
-		iconButton("b-album", "相册", "album", 46, func() { a.capture(nil, true) }).Disabled(a.busy).Style(s.Radius(14))
+		iconButton("b-album", m.album, "album", 46, func() { a.capture(nil, true) }).Disabled(a.busy).Style(s.Radius(14))
 	})
 }
 
@@ -316,20 +318,21 @@ func (a *app) preview(retry func()) {
 }
 
 func (a *app) topBar(isLive bool) {
+	m := a.t()
 	safe := a.c.SafeArea()
 	ui.Row().PassThrough(true).Style(between, s.Position(s.Absolute), s.Top(func() float32 { return max(12, 58-safe.Get().Top) }), s.Padding(0, 16)).Children(func() {
 		if isLive {
-			iconButton("b-history", "历史", "clock", 40, func() { a.page.Set(history) }).Disabled(a.busy)
+			iconButton("b-history", m.history, "clock", 40, func() { a.page.Set(history) }).Disabled(a.busy)
 		} else {
 			ui.Box().IgnoreInput(true).Style(s.Width(40))
 		}
-		ui.Row().Key("b-lang").Label("目标语言").Role(ui.RoleButton).OnClick(a.openLanguages).Disabled(a.busy).Style(glass, center, s.Height(36), s.MaxWidth(s.Percent(68)), s.Padding(0, 12), s.Gap(8)).Children(func() {
+		ui.Row().Key("b-lang").Label(m.target).Role(ui.RoleButton).OnClick(a.openLanguages).Disabled(a.busy).Style(glass, center, s.Height(36), s.MaxWidth(s.Percent(68)), s.Padding(0, 12), s.Gap(8)).Children(func() {
 			meta("AUTO →", 11, s.RGBA(255, 255, 255, .72))
 			ui.Text(a.lang).Style(s.TextColor(white), s.FontSize(13.5), s.MaxLines(1))
 			text("▾", 13, white)
 		})
 		if isLive {
-			iconButton("b-settings", "设置", "sliders", 40, func() { a.page.Set(settings) }).Disabled(a.busy)
+			iconButton("b-settings", m.settings, "sliders", 40, func() { a.page.Set(settings) }).Disabled(a.busy)
 		} else {
 			ui.Box().IgnoreInput(true).Style(s.Width(40))
 		}
@@ -337,6 +340,7 @@ func (a *app) topBar(isLive bool) {
 }
 
 func (a *app) bottomBar(isLive bool, cam *camview.Camera, goFn func()) {
+	m := a.t()
 	safe := a.c.SafeArea()
 	ui.Box().IgnoreInput(true).Style(s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0), s.Height(190)).Draw(func(p *ui.Painter, r ui.Rect) {
 		p.FillGradient(r, ui.LinearGradient{From: s.Transparent, To: s.RGBA(0, 0, 0, .46), Angle: 180}, 0)
@@ -345,13 +349,13 @@ func (a *app) bottomBar(isLive bool, cam *camview.Camera, goFn func()) {
 		disabled := func() bool { return a.count.Get() == 0 }
 		ui.Row().PassThrough(true).Style(s.Grow(1), s.Width(0)).Children(func() {
 			if isLive {
-				iconButton("b-album", "相册", "album", 46, func() { a.capture(cam, true) }).Disabled(a.busy).Style(s.Radius(14))
+				iconButton("b-album", m.album, "album", 46, func() { a.capture(cam, true) }).Disabled(a.busy).Style(s.Radius(14))
 			} else {
-				pill("b-retake", "重拍", 44, s.Transparent, white, a.retake).Style(glass)
+				pill("b-retake", m.retake, 44, s.Transparent, white, a.retake).Style(glass)
 			}
 		})
 		if isLive {
-			button("b-shutter", "快门", func() { a.capture(cam, false) }, s.Width(78), s.Height(78), s.BorderWidth(2.5), s.BorderColor(white)).Disabled(a.busy).Children(func() {
+			button("b-shutter", m.shutter, func() { a.capture(cam, false) }, s.Width(78), s.Height(78), s.BorderWidth(2.5), s.BorderColor(white)).Disabled(a.busy).Children(func() {
 				ui.Box().Style(s.Width(62), s.Height(62), s.Background(white), s.Radius(31))
 			})
 		} else {
@@ -362,7 +366,7 @@ func (a *app) bottomBar(isLive bool, cam *camview.Camera, goFn func()) {
 		}
 		ui.Row().PassThrough(true).Style(s.Grow(1), s.Width(0), s.Justify(s.End), s.Gap(8)).Children(func() {
 			if isLive {
-				button("b-zoom", "变焦", func() { a.zoom.Set(!a.zoom.Peek()) }, glass, s.Width(46), s.Height(46)).Disabled(a.busy).Children(func() {
+				button("b-zoom", m.zoom, func() { a.zoom.Set(!a.zoom.Peek()) }, glass, s.Width(46), s.Height(46)).Disabled(a.busy).Children(func() {
 					ui.Text(func() string {
 						if a.zoom.Get() {
 							return "2×"
@@ -371,8 +375,8 @@ func (a *app) bottomBar(isLive bool, cam *camview.Camera, goFn func()) {
 					}).Style(mono(), s.FontSize(12), s.TextColor(white))
 				})
 			} else {
-				iconButton("b-undo", "撤销", "undo", 44, func() { a.trim(len(a.lines) - 1) }).Disabled(disabled)
-				iconButton("b-clear", "清空", "clear", 44, func() { a.trim(0) }).Disabled(disabled)
+				iconButton("b-undo", m.undo, "undo", 44, func() { a.trim(len(a.lines) - 1) }).Disabled(disabled)
+				iconButton("b-clear", m.clear, "clear", 44, func() { a.trim(0) }).Disabled(disabled)
 			}
 		})
 	})
@@ -700,10 +704,7 @@ func (a *app) translate(canvas ui.Element) {
 			if a.expired(err) {
 				return
 			}
-			a.answer, a.problem = answer, nil
-			if err != nil && !errors.As(err, &a.problem) {
-				a.problem = &apiError{Message: "翻译服务调用失败", Detail: err.Error()}
-			}
+			a.answer, a.problem = answer, err
 			a.page.Set(result)
 		})
 	})

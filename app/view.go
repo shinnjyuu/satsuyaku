@@ -74,36 +74,54 @@ func (a *app) view() {
 	if a.page.Peek() == live {
 		a.checkSession()
 	}
-	ui.DynamicOn(a.page.Get, func(page screen) {
-		bright := page == settings || page == history
-		if bright {
-			theme := ui.LightTheme()
-			theme.Focus = ink
-			theme.DisableAutoDimming = true
-			a.c.SetTheme(theme)
-			if a.win != nil {
-				mygo.SystemBars.SetStyle(mygo.BarStyleDark)
+	if mygo.App.IsReady() {
+		off := mygo.App.OnLocaleChanged(func(string) { a.sysLocale.Set(detectSystemLocale()) })
+		ui.OnCleanup(off)
+		// An explicit MyGo locale can mask a system change while the app is away.
+		ui.OnCleanup(mygo.App.OnActivate(func(bool) { a.sysLocale.Set(detectSystemLocale()) }))
+		ui.Effect(func() {
+			tag := string(a.locale())
+			if tag == "zh" {
+				tag = "zh-CN"
 			}
-		} else {
-			theme := ui.DarkTheme()
-			theme.Background = black
-			theme.Focus = white
-			theme.DisableAutoDimming = true
-			a.c.SetTheme(theme)
-			if a.win != nil {
-				mygo.SystemBars.SetStyle(mygo.BarStyleLight)
+			if mygo.App.IsReady() {
+				mygo.App.SetLocale(tag)
 			}
-		}
-		switch page {
-		case login:
-			a.loginView()
-		case settings, history:
-			a.panel(page)
-		default:
-			a.cameraView(page)
-		}
+		})
+	}
+	ui.DynamicOn(a.locale, func(locale) {
+		ui.DynamicOn(a.page.Get, func(page screen) {
+			bright := page == settings || page == history
+			if bright {
+				theme := ui.LightTheme()
+				theme.Focus = ink
+				theme.DisableAutoDimming = true
+				a.c.SetTheme(theme)
+				if a.win != nil {
+					mygo.SystemBars.SetStyle(mygo.BarStyleDark)
+				}
+			} else {
+				theme := ui.DarkTheme()
+				theme.Background = black
+				theme.Focus = white
+				theme.DisableAutoDimming = true
+				a.c.SetTheme(theme)
+				if a.win != nil {
+					mygo.SystemBars.SetStyle(mygo.BarStyleLight)
+				}
+			}
+			switch page {
+			case login:
+				a.loginView()
+			case settings, history:
+				a.panel(page)
+			default:
+				a.cameraView(page)
+			}
+		})
+		ui.Show(a.language, a.languages)
+		ui.Show(a.uiLanguageSheet, a.uiLanguages)
 	})
-	ui.Show(a.language, a.languages)
 	ui.Show(func() bool { return a.toast.Get() != "" }, func() {
 		ui.Row().Style(s.Position(s.Absolute), s.Left(12), s.Right(12), s.Bottom(106), center).Children(func() {
 			ui.Text(a.toast).Style(s.Background(s.RGBA(20, 20, 20, .94)), s.TextColor(white), s.FontSize(13), s.Padding(11, 18), s.Radius(24), s.MaxLines(2))
@@ -112,6 +130,7 @@ func (a *app) view() {
 }
 
 func (a *app) loginView() {
+	m := a.t()
 	size, safe := a.c.Size(), a.c.SafeArea()
 	ui.ScrollView().Scrollbars(false).Key("v-login").Style(fill, s.Background(black)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(0, 32), s.MinHeight(func() float32 {
@@ -131,9 +150,9 @@ func (a *app) loginView() {
 				})
 			})
 			ui.Box().Style(s.Grow(1))
-			field := func(key, label string, value *ui.Signal[string]) {
+			field := func(key, heading, label string, value *ui.Signal[string]) {
 				ui.Column().Style(s.Height(70), s.Padding(13, 0, 7, 0), s.Gap(5), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Hex("#333333")), s.FocusWithin(s.BorderColor(white))).Children(func() {
-					meta(label, 10, muted).Style(s.LetterSpacing(1.4))
+					meta(heading, 10, muted).Style(s.LetterSpacing(1.4))
 					f := ui.TextInputBase(value).ReadOnly(a.connecting)
 					if key == "lg-server" {
 						f.Keyboard(ui.KeyboardURL)
@@ -141,19 +160,19 @@ func (a *app) loginView() {
 					if key == "lg-pass" {
 						f.Password(true).OnSubmit(a.connect)
 					}
-					f.Key(key).Label(map[string]string{"lg-user": "用户名", "lg-pass": "密码", "lg-server": "服务器地址"}[key]).Style(s.Height(30), s.Width(s.Fill), s.FontSize(16), s.TextColor(white))
+					f.Key(key).Label(label).Style(s.Height(30), s.Width(s.Fill), s.FontSize(16), s.TextColor(white))
 				})
 			}
-			field("lg-server", "SERVER", a.server)
-			field("lg-user", "USERNAME", a.user)
-			field("lg-pass", "PASSWORD", a.password)
+			field("lg-server", m.serverHeading, m.serverURL, a.server)
+			field("lg-user", m.userHeading, m.username, a.user)
+			field("lg-pass", m.passwordHeading, m.password, a.password)
 			ui.Text(a.message).Style(s.Height(44), s.Padding(12, 0, 0, 0), s.FontSize(12), s.TextColor(s.Hex("#bdbdbd")), s.MaxLines(2))
-			button("lg-btn", "连接", a.connect, s.Width(s.Fill), s.Height(54), s.Background(white)).Disabled(a.connecting).Children(func() {
+			button("lg-btn", m.connect, a.connect, s.Width(s.Fill), s.Height(54), s.Background(white)).Disabled(a.connecting).Children(func() {
 				ui.Text(func() string {
 					if a.connecting.Get() {
-						return "连接中…"
+						return m.connecting
 					}
-					return "连接"
+					return m.connect
 				}).Style(s.TextColor(black), s.FontSize(15), s.FontWeight(s.Medium))
 			})
 			spacer(56)
@@ -165,52 +184,92 @@ func (a *app) openLanguages() { a.custom.Set(""); a.language.Set(true) }
 func (a *app) choose(lang string) {
 	lang = strings.TrimSpace(lang)
 	if lang == "" || utf8.RuneCountInString(lang) > 64 {
-		a.notify("请输入 1 至 64 个字符的语言名称")
+		a.notify(a.tp().invalidLanguage)
 		return
 	}
 	a.cfg.Lang = lang
 	a.lang.Set(lang)
-	a.save()
 	a.language.Set(false)
-	a.notify("目标语言 · " + lang)
+	if a.save() {
+		a.notify(a.tp().target + " · " + lang)
+	}
+}
+
+var targetLanguagePresets = [][2]string{
+	{"简体中文", "ZH"}, {"繁體中文", "TW"}, {"English", "EN"}, {"日本語", "JA"},
+	{"한국어", "KO"}, {"Français", "FR"}, {"Deutsch", "DE"}, {"Español", "ES"},
+	{"Italiano", "IT"}, {"Português", "PT"}, {"Русский", "RU"}, {"Tiếng Việt", "VI"},
+	{"ไทย", "TH"}, {"Bahasa Indonesia", "ID"},
 }
 
 func (a *app) languages() {
+	m := a.t()
 	closeSheet := func() { a.language.Set(false) }
 	ui.Box().Key("scrim").Style(cover, s.Background(s.RGBA(0, 0, 0, .42))).OnClick(closeSheet)
 	ui.Shortcut(0, ui.KeyEscape, closeSheet)
-	card().Key("lsheet").Role(ui.RoleDialog).Label("翻译为").OnClick(func() {}).Children(func() {
-		button("lc-close", "关闭", closeSheet, s.Height(32), s.Width(s.Fill)).Children(handle)
-		text("翻译为", 18, ink).Style(s.FontWeight(s.Semibold))
+	card().Key("lsheet").Role(ui.RoleDialog).Label(m.translateTo).OnClick(func() {}).Children(func() {
+		button("lc-close", m.close, closeSheet, s.Height(32), s.Width(s.Fill)).Children(handle)
+		text(m.translateTo, 18, ink).Style(s.FontWeight(s.Semibold))
 		spacer(16)
-		options := [][2]string{{"简体中文", "ZH"}, {"繁體中文", "TW"}, {"English", "EN"}, {"한국어", "KO"}}
-		preset := false
-		for _, v := range options {
+		options := make([][2]string, 1, len(targetLanguagePresets)+1)
+		options[0] = [2]string{a.cfg.Lang, "CUSTOM"}
+		for _, v := range targetLanguagePresets {
 			if v[0] == a.cfg.Lang {
-				preset = true
+				options[0] = v
+			} else {
+				options = append(options, v)
 			}
 		}
-		if !preset {
-			options = append(options, [2]string{a.cfg.Lang, "CUSTOM"})
-		}
-		ui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(float32(len(options)*52))).Children(func() {
+		ui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(min(312, float32(len(options)*52)))).Children(func() {
 			ui.Column().Children(func() {
 				for _, v := range options {
-					ui.Row().Key("lang-"+v[1]).Label(v[0]).Role(ui.RoleButton).OnClick(func() { a.choose(v[0]) }).Style(s.Height(52), s.Align(s.Center), s.Gap(12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(rule), s.Pressed(s.Background(pale))).Children(func() {
-						meta(v[1], 11, muted).Style(s.Width(46))
-						text(v[0], 16, ink).Style(s.Grow(1), s.MaxLines(1))
-						if a.cfg.Lang == v[0] {
-							icon("check", ink)
-						}
-					})
+					languageRow("lang-"+v[1], v[1], v[0], v[0] == a.cfg.Lang, func() { a.choose(v[0]) })
 				}
 			})
 		})
 		spacer(14)
 		apply := func() { a.choose(a.custom.Peek()) }
 		ui.Row().Style(s.Gap(10), s.Height(46), s.NoShrink(true)).Children(func() {
-			ui.TextInputBase(a.custom).Placeholder("其他语言，如 Français").OnSubmit(apply).Key("lc-in").Label("其他语言").Style(s.Height(46), s.Grow(1), s.Width(0), s.Padding(0, 14), s.Radius(999), s.Background(pale), s.TextColor(ink), s.FontSize(14))
-			pill("lc-ok", "使用", 46, ink, white, apply)
+			ui.TextInputBase(a.custom).Placeholder(m.placeholder).OnSubmit(apply).Key("lc-in").Label(m.other).Style(s.Height(46), s.Grow(1), s.Width(0), s.Padding(0, 14), s.Radius(999), s.Background(pale), s.TextColor(ink), s.FontSize(14))
+			pill("lc-ok", m.apply, 46, ink, white, apply)
 		})
+	})
+}
+
+func languageRow(key, code, name string, active bool, selectLanguage func()) {
+	ui.Row().Key(key).Label(name).Role(ui.RoleButton).Focusable().OnClick(selectLanguage).Style(s.Height(52), s.Align(s.Center), s.Gap(12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(rule), s.Pressed(s.Background(pale))).Children(func() {
+		meta(code, 11, muted).Style(s.Width(46))
+		text(name, 16, ink).Style(s.Grow(1), s.MaxLines(1))
+		if active {
+			icon("check", ink)
+		}
+	})
+}
+
+func (a *app) uiLanguages() {
+	m := a.t()
+	closeSheet := func() { a.uiLanguageSheet.Set(false) }
+	ui.Box().Key("ui-scrim").Style(cover, s.Background(s.RGBA(0, 0, 0, .42))).OnClick(closeSheet)
+	ui.Shortcut(0, ui.KeyEscape, closeSheet)
+	card().Key("uisheet").Role(ui.RoleDialog).Label(m.appLanguage).OnClick(func() {}).Children(func() {
+		ui.Box().Style(s.Height(32), s.Width(s.Fill), center).Children(handle)
+		text(m.appLanguage, 18, ink).Style(s.FontWeight(s.Semibold))
+		spacer(16)
+		for _, val := range []string{"", "zh", "en", "ja"} {
+			key := val
+			if key == "" {
+				key = "auto"
+			}
+			languageRow("uilang-"+key, strings.ToUpper(key), m.languageName(val), a.uiLang.Get() == val, func() {
+				a.cfg.UILang = val
+				a.uiLang.Set(val)
+				saved := a.save()
+				closeSheet()
+				if saved {
+					next := a.tp()
+					a.notify(next.appLanguageToast + next.languageName(val))
+				}
+			})
+		}
 	})
 }

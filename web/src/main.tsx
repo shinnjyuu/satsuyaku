@@ -4,11 +4,13 @@ import { adminAPI, message, type Overview, type Session } from './api'
 import { DeepSeek } from './DeepSeek'
 import { Users } from './Users'
 import { Home, repository } from './Home'
+import { I18nProvider, useI18n, type Locale } from './i18n'
 import './console.css'
 import './portal.css'
 
 function Login({ enter }: { enter: (session: Session) => void }) {
-  const [error, setError] = useState('')
+  const { t, locale } = useI18n()
+  const [error, setError] = useState<unknown>()
   const [pending, setPending] = useState(false)
 
   async function login(event: FormEvent<HTMLFormElement>) {
@@ -16,11 +18,11 @@ function Login({ enter }: { enter: (session: Session) => void }) {
     if (pending) return
     const data = new FormData(event.currentTarget)
     setPending(true)
-    setError('')
+    setError(undefined)
     try {
       enter(await adminAPI().login(String(data.get('username')), String(data.get('password'))))
     } catch (error) {
-      setError(message(error))
+      setError(error)
     } finally {
       setPending(false)
     }
@@ -28,17 +30,17 @@ function Login({ enter }: { enter: (session: Session) => void }) {
 
   return <main className="c-login">
     <form className="box" onSubmit={login}>
-      <h2>管理员登录</h2>
+      <h2>{t.admin.login}</h2>
       <div className="f">
-        <label htmlFor="username">USERNAME</label>
+        <label htmlFor="username">{t.admin.username}</label>
         <input id="username" name="username" autoComplete="username" required />
       </div>
       <div className="f">
-        <label htmlFor="password">PASSWORD</label>
+        <label htmlFor="password">{t.admin.password}</label>
         <input id="password" name="password" type="password" autoComplete="current-password" required />
       </div>
-      <button className="go2" disabled={pending}>进入控制台</button>
-      <div className="msg" role="alert">{error}</div>
+      <button className="go2" disabled={pending}>{t.admin.enter}</button>
+      <div className="msg" role="alert">{error ? message(error, locale) : ''}</div>
     </form>
   </main>
 }
@@ -46,14 +48,15 @@ function Login({ enter }: { enter: (session: Session) => void }) {
 function Console({ session, logout }: { session: Session, logout: () => void }) {
   const api = useMemo(() => adminAPI(session, logout), [session, logout])
   const [overview, setOverview] = useState<Overview>()
-  const [error, setError] = useState('')
+  const { t, locale } = useI18n()
+  const [error, setError] = useState<unknown>()
 
   const refresh = useCallback(async () => {
     try {
       setOverview(await api.overview())
-      setError('')
+      setError(undefined)
     } catch (error) {
-      setError(message(error))
+      setError(error)
     }
   }, [api])
 
@@ -64,13 +67,13 @@ function Console({ session, logout }: { session: Session, logout: () => void }) 
   }, [refresh])
 
   return <main className="c-wrap">
-    {error && <div className="c-msg" role="alert">{error} <button className="cbtn" onClick={refresh}>重试</button></div>}
+    {!!error && <div className="c-msg" role="alert">{message(error, locale)} <button className="cbtn" onClick={refresh}>{t.admin.retry}</button></div>}
     {overview && <>
       <div className="c-stat">
-        <span><i className="dot" />运行中</span>
-        <span>VERSION <b>v{overview.version}</b></span>
-        <span>USERS <b>{overview.users_count}</b></span>
-        <span>TRANSLATIONS <b>{overview.translations_count}</b></span>
+        <span><i className="dot" />{t.admin.running}</span>
+        <span>{t.admin.version} <b>v{overview.version}</b></span>
+        <span>{t.admin.users} <b>{overview.users_count}</b></span>
+        <span>{t.admin.translations} <b>{overview.translations_count}</b></span>
       </div>
       <DeepSeek api={api} info={overview.deepseek} onSave={key => setOverview(prev =>
         prev && { ...prev, deepseek: { ...prev.deepseek, ...key } }
@@ -82,9 +85,16 @@ function Console({ session, logout }: { session: Session, logout: () => void }) 
 
 const sessionKey = 'satsuyaku.admin'
 function App() {
-  const [session, setSession] = useState<Session | null>(() => JSON.parse(sessionStorage.getItem(sessionKey) || 'null'))
+  const { t, locale, setLocale } = useI18n()
+  const [session, setSession] = useState<Session | null>(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(sessionKey) || 'null')
+    } catch {
+      return null
+    }
+  })
   const logout = useCallback(() => {
-    sessionStorage.removeItem(sessionKey)
+    try { sessionStorage.removeItem(sessionKey) } catch { /* Storage may be disabled. */ }
     setSession(null)
   }, [])
   const [path, setPath] = useState(location.pathname)
@@ -95,8 +105,9 @@ function App() {
     return () => window.removeEventListener('popstate', sync)
   }, [])
   useEffect(() => {
-    document.title = inConsole ? '撮訳 Satsuyaku — Console' : '撮訳 Satsuyaku'
-  }, [inConsole])
+    document.documentElement.lang = locale === 'zh' ? 'zh-CN' : locale
+    document.title = inConsole ? '撮訳 Satsuyaku — ' + t.nav.console : '撮訳 Satsuyaku'
+  }, [inConsole, locale, t])
 
   const [scrolled, setScrolled] = useState(window.scrollY > 4)
   useEffect(() => {
@@ -119,25 +130,31 @@ function App() {
 
   return <>
     <header className={scrolled ? 'top scrolled' : 'top'}>
-      <nav aria-label="主导航">
+      <nav aria-label={t.nav.aria}>
         <a className="c-mark" href="/" onClick={navigate}>
           <img src="/logo-mark.svg" width="28" height="28" alt="" />
           <b lang="ja">撮訳</b><span>SATSUYAKU</span>
         </a>
-        <a href="/" onClick={navigate} aria-current={!inConsole ? 'page' : undefined}>主页</a>
+        <a href="/" onClick={navigate} aria-current={!inConsole ? 'page' : undefined}>{t.nav.home}</a>
         <a href={repository} target="_blank" rel="noreferrer">GitHub</a>
+        <select className="lang-sel" aria-label={t.nav.language} value={locale}
+          onChange={event => setLocale(event.target.value as Locale)}>
+          <option value="zh" lang="zh-CN">中文</option>
+          <option value="en" lang="en">EN</option>
+          <option value="ja" lang="ja">日本語</option>
+        </select>
         {inConsole
-          ? (session && <div className="c-user"><span title={session.username}>{session.username}</span><button onClick={logout}>退出</button></div>)
-          : <a className="pill" href="/console" onClick={navigate}>{session ? '控制台' : '登录'}</a>}
+          ? (session && <div className="c-user"><span title={session.username}>{session.username}</span><button onClick={logout}>{t.nav.logout}</button></div>)
+          : <a className="pill" href="/console" onClick={navigate}>{session ? t.nav.console : t.nav.login}</a>}
       </nav>
     </header>
     {!inConsole ? <Home /> : session
       ? <Console session={session} logout={logout} />
       : <Login enter={value => {
-          sessionStorage.setItem(sessionKey, JSON.stringify(value))
+          try { sessionStorage.setItem(sessionKey, JSON.stringify(value)) } catch { /* Use memory only. */ }
           setSession(value)
         }} />}
   </>
 }
 
-createRoot(document.getElementById('console')!).render(<App />)
+createRoot(document.getElementById('console')!).render(<I18nProvider><App /></I18nProvider>)

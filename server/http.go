@@ -57,7 +57,7 @@ func newHandler(cfg Config, store Store) http.Handler {
 	mux.HandleFunc("POST /api/translate", a.user(a.translate))
 	mux.HandleFunc("GET /api/translations", a.user(a.history))
 	mux.HandleFunc("DELETE /api/translations/{id}", a.user(a.deleteTranslation))
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, "接口不存在") })
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { failCode(w, 404, "ROUTE_NOT_FOUND", "接口不存在") })
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if r.URL.Path != "/api" && !strings.HasPrefix(r.URL.Path, "/api/") {
@@ -114,22 +114,22 @@ func respond(w http.ResponseWriter, status int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-func fail(w http.ResponseWriter, status int, message string) {
-	respond(w, status, object{"error": message})
+func failCode(w http.ResponseWriter, status int, code, message string) {
+	respond(w, status, object{"error": message, "code": code})
 }
 
 func internalError(w http.ResponseWriter) {
-	fail(w, 500, "服务端内部错误")
+	failCode(w, 500, "INTERNAL_ERROR", "服务端内部错误")
 }
 
 func userDeleted(w http.ResponseWriter) {
-	respond(w, 401, object{"error": "该账号已被管理员删除", "code": "USER_DELETED"})
+	failCode(w, 401, "USER_DELETED", "该账号已被管理员删除")
 }
 
-func writeChange(w http.ResponseWriter, err error, missing string) {
+func writeChange(w http.ResponseWriter, err error, code, missing string) {
 	switch {
 	case errors.Is(err, errNotFound):
-		fail(w, 404, missing)
+		failCode(w, 404, code, missing)
 	case err != nil:
 		internalError(w)
 	default:
@@ -151,7 +151,7 @@ func readJSON(w http.ResponseWriter, r *http.Request, dst any, optional bool) bo
 		return true
 	}
 	if err != nil || json.Unmarshal(body, dst) != nil {
-		fail(w, 400, "请求 JSON 无效")
+		failCode(w, 400, "BAD_JSON", "请求 JSON 无效")
 		return false
 	}
 	return true

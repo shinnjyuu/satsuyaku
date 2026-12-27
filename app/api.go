@@ -13,6 +13,12 @@ import (
 	"time"
 )
 
+var (
+	errServerURL    = errors.New("服务器地址需以 https:// 开头")
+	errMissingToken = errors.New("服务器未返回登录令牌")
+	errDelete       = errors.New("删除失败")
+)
+
 type account struct {
 	ID       int64  `json:"id"`
 	Username string `json:"username"`
@@ -42,7 +48,7 @@ func serverURL(raw string) (string, error) {
 	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("服务器地址需以 https:// 开头")
+		return "", errServerURL
 	}
 	return raw, nil
 }
@@ -90,7 +96,7 @@ func (c api) login(ctx context.Context, name, password string) (string, account,
 	}
 	err := c.request(ctx, "POST", "auth/login", map[string]string{"username": name, "password": password}, &r)
 	if err == nil && r.Token == "" {
-		err = errors.New("服务器未返回登录令牌")
+		err = errMissingToken
 	}
 	return r.Token, r.User, err
 }
@@ -127,7 +133,7 @@ func (c api) delete(ctx context.Context, id int64) error {
 		return err
 	}
 	if !r.OK {
-		return errors.New("删除失败")
+		return errDelete
 	}
 	return nil
 }

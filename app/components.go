@@ -56,18 +56,19 @@ func icon(name string, color s.Color) {
 
 func (a *app) sheet() {
 	peek := ui.NewSignal(false)
-	res, problem := a.answer, a.problem
-	src, dst, more := res.Source, res.Translated, "继续圈选"
+	m := a.t()
+	res, problem := a.answer, localizeAPIError(a.problem, a.locale())
+	src, dst, more := res.Source, res.Translated, m.more
 	size := float32(24)
 	if problem != nil {
-		src, dst, more, size = "—", problem.Message, "重新圈选", 20
+		src, dst, more, size = "—", problem.Message, m.again, 20
 	}
 	again := func() { a.trim(0); a.flash = time.Time{}; a.page.Set(frozen) }
 	ui.Shortcut(0, ui.KeyEscape, again)
 	card().Key("sheet").Style(s.When(peek, s.Height(88))).Children(func() {
-		button("b-handle", "切换预览", func() { peek.Set(!peek.Peek()) }, s.Height(32), s.NoShrink(true), s.Width(s.Fill)).Children(handle)
+		button("b-handle", m.togglePreview, func() { peek.Set(!peek.Peek()) }, s.Height(32), s.NoShrink(true), s.Width(s.Fill)).Children(handle)
 		ui.Row().Style(between, s.NoShrink(true)).Children(func() {
-			meta("自动识别 → "+a.cfg.Lang, 11, muted).Style(s.MaxLines(1))
+			meta(m.auto+a.cfg.Lang, 11, muted).Style(s.MaxLines(1))
 			meta(fmt.Sprintf("%.1f s", float64(res.Elapsed)/1000), 11, muted)
 		})
 		ui.Show(func() bool { return !peek.Get() }, func() {
@@ -83,14 +84,14 @@ func (a *app) sheet() {
 							}
 						})
 						if problem == nil {
-							button("b-copy", "复制", func() { a.copy(dst, "译文已复制") }, s.Width(38), s.Height(38), s.BorderWidth(1), s.BorderColor(rule)).Children(func() { icon("copy", ink) })
+							button("b-copy", m.copy, func() { a.copy(dst, m.copied) }, s.Width(38), s.Height(38), s.BorderWidth(1), s.BorderColor(rule)).Children(func() { icon("copy", ink) })
 						}
 					})
 				})
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.NoShrink(true)).Children(func() {
 				pill("b-more", more, 52, pale, ink, again).Style(s.Grow(1), s.Width(0))
-				pill("b-next", "拍下一张", 52, ink, white, a.retake).Style(s.Grow(1), s.Width(0))
+				pill("b-next", m.next, 52, ink, white, a.retake).Style(s.Grow(1), s.Width(0))
 			})
 		})
 	})

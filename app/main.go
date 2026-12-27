@@ -16,7 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var Version = "0.3.1"
+var Version = "0.4.0"
 
 const defaultURL = "https://satsuyaku.shenshou.site"
 const mobileOS = runtime.GOOS == "android" || runtime.GOOS == "ios"
@@ -25,6 +25,7 @@ type config struct {
 	Server string `json:"server_url"`
 	User   string `json:"username"`
 	Lang   string `json:"target_lang"`
+	UILang string `json:"ui_lang,omitempty"`
 	Token  string `json:"token,omitempty"`
 	Secure bool   `json:"secure,omitempty"`
 }
@@ -37,6 +38,7 @@ func (cfg config) secretKey() string {
 func loadConfig() config {
 	var cfg config
 	preferences.Get("session", &cfg)
+	cfg.UILang = normalizeUILang(cfg.UILang)
 	if mobileOS && cfg.Token != "" {
 		// Migrate legacy preferences, also scrubbing them if the key store fails.
 		if err := saveConfig(cfg); err != nil {
@@ -70,6 +72,7 @@ func mobilePreferences(cfg config, secrets tokenStore) config {
 }
 
 func saveConfig(cfg config) error {
+	cfg.UILang = normalizeUILang(cfg.UILang)
 	if mobileOS {
 		cfg = mobilePreferences(cfg, mygo.Secrets)
 	}
@@ -99,6 +102,9 @@ type app struct {
 	page                             *ui.Signal[screen]
 	server, user, password           *ui.Signal[string]
 	lang, custom                     *ui.Signal[string]
+	uiLang                           *ui.Signal[string]
+	sysLocale                        *ui.Signal[locale]
+	uiLanguageSheet                  *ui.Signal[bool]
 	message, toast                   *ui.Signal[string]
 	connecting, language, busy, zoom *ui.Signal[bool]
 	hwZoom                           *ui.Signal[bool]
@@ -111,7 +117,7 @@ type app struct {
 	baseFitWidth                     float32
 	count                            *ui.Signal[int]
 	answer                           translation
-	problem                          *apiError
+	problem                          error
 	updates                          updater
 	update                           *ui.Signal[updateState]
 	progress                         *ui.Signal[transfer]
@@ -127,38 +133,45 @@ func newApp(cfg config) *app {
 	if cfg.Server == "" {
 		cfg.Server = defaultURL
 	}
+	cfg.UILang = normalizeUILang(cfg.UILang)
+	system := detectSystemLocale()
 	if cfg.Lang == "" {
-		cfg.Lang = "简体中文"
+		cfg.Lang = languageNames[effectiveLocale(cfg.UILang, system)]
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &app{
 		cfg: cfg, ctx: ctx, cancel: cancel,
-		launch:     func(f func()) { go f() },
-		page:       ui.NewSignal(first),
-		server:     ui.NewSignal(cfg.Server),
-		user:       ui.NewSignal(cfg.User),
-		password:   ui.NewSignal(""),
-		lang:       ui.NewSignal(cfg.Lang),
-		custom:     ui.NewSignal(""),
-		message:    ui.NewSignal(""),
-		toast:      ui.NewSignal(""),
-		connecting: ui.NewSignal(false),
-		language:   ui.NewSignal(false),
-		busy:       ui.NewSignal(false),
-		zoom:       ui.NewSignal(false),
-		hwZoom:     ui.NewSignal(false),
-		viewport:   ui.NewSignal(photoView{scale: 1}),
-		count:      ui.NewSignal(0),
-		updates:    githubUpdater(),
-		update:     ui.NewSignal(updateState{}),
-		progress:   ui.NewSignal(transfer{}),
+		launch:          func(f func()) { go f() },
+		page:            ui.NewSignal(first),
+		server:          ui.NewSignal(cfg.Server),
+		user:            ui.NewSignal(cfg.User),
+		password:        ui.NewSignal(""),
+		lang:            ui.NewSignal(cfg.Lang),
+		uiLang:          ui.NewSignal(cfg.UILang),
+		sysLocale:       ui.NewSignal(system),
+		uiLanguageSheet: ui.NewSignal(false),
+		custom:          ui.NewSignal(""),
+		message:         ui.NewSignal(""),
+		toast:           ui.NewSignal(""),
+		connecting:      ui.NewSignal(false),
+		language:        ui.NewSignal(false),
+		busy:            ui.NewSignal(false),
+		zoom:            ui.NewSignal(false),
+		hwZoom:          ui.NewSignal(false),
+		viewport:        ui.NewSignal(photoView{scale: 1}),
+		count:           ui.NewSignal(0),
+		updates:         githubUpdater(),
+		update:          ui.NewSignal(updateState{}),
+		progress:        ui.NewSignal(transfer{}),
 	}
 }
 
-func (a *app) save() {
+func (a *app) save() bool {
 	if a.persist != nil && a.persist(a.cfg) != nil {
-		a.notify("无法保存本地设置")
+		a.notify(a.tp().saveFailed)
+		return false
 	}
+	return true
 }
 
 func (a *app) notify(msg string) {
@@ -202,11 +215,11 @@ func (a *app) connect() {
 	url, err := serverURL(a.server.Peek())
 	name, pw := strings.TrimSpace(a.user.Peek()), a.password.Peek()
 	if err != nil {
-		a.message.Set(err.Error())
+		a.message.Set(localizeErrorText(err, a.peekLocale()))
 		return
 	}
 	if name == "" || pw == "" {
-		a.message.Set("请填写用户名和密码")
+		a.message.Set(a.tp().missingCredentials)
 		return
 	}
 	a.message.Set("")
@@ -216,7 +229,7 @@ func (a *app) connect() {
 		post(func() {
 			a.connecting.Set(false)
 			if err != nil {
-				a.message.Set(err.Error())
+				a.message.Set(localizeErrorText(err, a.peekLocale()))
 				return
 			}
 			if who.Username != "" {
@@ -226,8 +239,8 @@ func (a *app) connect() {
 			a.server.Set(url)
 			a.user.Set(name)
 			a.password.Set("")
-			a.save()
 			a.retake()
+			a.save()
 		})
 	})
 }
@@ -254,9 +267,10 @@ func (a *app) expired(err error) bool {
 	if !errors.As(err, &e) || e.Status != 401 {
 		return false
 	}
-	msg := "登录已过期，请重新连接"
+	a.cfg.Token = ""
+	msg := a.tp().expired
 	if e.Code == "USER_DELETED" {
-		msg = "该账号已被管理员删除"
+		msg = a.tp().accountDeleted
 	}
 	a.logout(msg)
 	return true
@@ -266,7 +280,9 @@ func (a *app) logout(msg string) {
 	a.cancel()
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	a.cfg.Token = ""
+	a.cfg.Secure = false
 	a.password.Set("")
+	a.uiLanguageSheet.Set(false)
 	a.language.Set(false)
 	a.message.Set(msg)
 	a.busy.Set(false)
@@ -274,14 +290,14 @@ func (a *app) logout(msg string) {
 	a.resetPhoto()
 	a.page.Set(login)
 	a.toast.Set("")
-	a.save()
-	if msg == "" {
-		a.notify("已退出登录")
+	if a.save() && msg == "" {
+		a.notify(a.tp().signedOut)
 	}
 }
 
 func main() {
 	mygo.App.WhenReady(func() {
+		mygo.App.SetLanguages("zh-CN", "en", "ja")
 		cleanUpdates(updateDir())
 		a := newApp(loadConfig())
 		a.persist = saveConfig

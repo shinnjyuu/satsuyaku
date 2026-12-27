@@ -27,7 +27,7 @@ func setup(t *testing.T) *fixture {
 	t.Cleanup(upstream.Close)
 	cfg := Config{
 		AdminUser: "operator", AdminPass: "test-password", JWTSecret: []byte("test-secret"),
-		Version: "0.3.1", DeepSeekBaseURL: upstream.URL,
+		Version: "0.4.0", DeepSeekBaseURL: upstream.URL,
 	}
 	store := NewInMemoryStore()
 	server := httptest.NewServer(newHandler(cfg, store))
@@ -60,6 +60,9 @@ func (f *fixture) request(method, path, token, contentType string, body io.Reade
 	var out object
 	if err := json.Unmarshal(raw, &out); err != nil {
 		f.t.Fatal(err)
+	}
+	if code, _ := out["code"].(string); want >= 400 && code == "" {
+		f.t.Fatalf("%s %s: missing error code: %s", method, path, raw)
 	}
 	return out
 }
@@ -117,7 +120,7 @@ func checkToken(t *testing.T, token, role, name string, id int64, days int) {
 func TestAdminAndProbe(t *testing.T) {
 	f := setup(t)
 	for _, in := range []credentials{{"operator", "bad"}, {"bad", "test-password"}} {
-		if got := f.call("POST", "admin/login", "", in, 401); got["error"] != "凭据不正确" {
+		if got := f.call("POST", "admin/login", "", in, 401); got["code"] != "INVALID_ADMIN_CREDENTIALS" || got["error"] != "凭据不正确" {
 			t.Fatal(got)
 		}
 	}
@@ -130,11 +133,11 @@ func TestAdminAndProbe(t *testing.T) {
 	}
 	f.call("GET", "auth/me", token, nil, 401)
 	info := f.call("GET", "admin/overview", token, nil, 200)
-	if info["version"] != "0.3.1" || info["images_stored_bytes"] != 0.0 || len(info["users"].([]any)) != 0 {
+	if info["version"] != "0.4.0" || info["images_stored_bytes"] != 0.0 || len(info["users"].([]any)) != 0 {
 		t.Fatal(info)
 	}
 	probe := f.call("POST", "admin/deepseek-test", token, nil, 400)
-	if probe["ok"] != false || probe["message"] != "尚未配置 API Key" || probe["latency_ms"] != 0.0 {
+	if probe["ok"] != false || probe["code"] != "API_KEY_UNSET" || probe["message"] != "尚未配置 API Key" || probe["latency_ms"] != 0.0 {
 		t.Fatal(probe)
 	}
 
@@ -160,13 +163,13 @@ func TestAdminAndProbe(t *testing.T) {
 	}
 	for bad, status := range map[string]float64{"unauthorized": 401, "forbidden": 403} {
 		probe = f.call("POST", "admin/deepseek-test", token, keyInput{bad}, 200)
-		if probe["ok"] != false || probe["status_code"] != status || probe["message"] != "Key 无效或已被吊销" {
+		if probe["ok"] != false || probe["status_code"] != status || probe["code"] != "INVALID_KEY" || probe["message"] != "Key 无效或已被吊销" {
 			t.Fatal(probe)
 		}
 	}
 	for _, body := range []any{nil, keyInput{" "}} {
 		probe = f.call("POST", "admin/deepseek-test", token, body, 200)
-		if probe["ok"] != true || probe["status_code"] != 200.0 || probe["latency_ms"].(float64) < 0 || probe["message"] != "deepseek-flash 可用" {
+		if probe["ok"] != true || probe["status_code"] != 200.0 || probe["latency_ms"].(float64) < 0 || probe["code"] != "OK" || probe["message"] != "deepseek-flash 可用" {
 			t.Fatal(probe)
 		}
 	}
@@ -199,7 +202,7 @@ func TestAccountLifecycle(t *testing.T) {
 	if err != nil || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(creds.Password)) != nil {
 		t.Fatal("password not hashed")
 	}
-	if got := f.call("POST", "admin/users", admin, creds, 409); got["error"] != "用户名已存在" {
+	if got := f.call("POST", "admin/users", admin, creds, 409); got["code"] != "USERNAME_EXISTS" || got["error"] != "用户名已存在" {
 		t.Fatal(got)
 	}
 	f.call("POST", "auth/login", "", credentials{"alice", "wrong"}, 401)
@@ -213,7 +216,7 @@ func TestAccountLifecycle(t *testing.T) {
 		t.Fatal(me, login)
 	}
 
-	if got := f.call("PUT", "admin/users/1/password", admin, object{"password": "short"}, 400); got["error"] != "新密码至少 6 位" {
+	if got := f.call("PUT", "admin/users/1/password", admin, object{"password": "short"}, 400); got["code"] != "NEW_PASSWORD_TOO_SHORT" || got["error"] != "新密码至少 6 位" {
 		t.Fatal(got)
 	}
 	reset := credentials{"alice", "new-password"}
@@ -247,7 +250,7 @@ func TestAccountLifecycle(t *testing.T) {
 
 func TestHealthCORSAndSPA(t *testing.T) {
 	f := setup(t)
-	if got := f.call("GET", "health", "", nil, 200); got["ok"] != true || got["version"] != "0.3.1" {
+	if got := f.call("GET", "health", "", nil, 200); got["ok"] != true || got["version"] != "0.4.0" {
 		t.Fatal(got)
 	}
 	f.call("GET", "not-found", "", nil, 404)
@@ -288,7 +291,7 @@ func TestConfiguration(t *testing.T) {
 	t.Setenv("ADMIN_USER", "operator")
 	t.Setenv("ADMIN_PASS", "secret")
 	cfg, err := loadConfig()
-	if err != nil || cfg.ListenAddr != ":8080" || cfg.Version != "0.3.1" || len(cfg.JWTSecret) != 32 || cfg.DeepSeekBaseURL != "https://api.deepseek.com" {
+	if err != nil || cfg.ListenAddr != ":8080" || cfg.Version != "0.4.0" || len(cfg.JWTSecret) != 32 || cfg.DeepSeekBaseURL != "https://api.deepseek.com" {
 		t.Fatal("defaults", err)
 	}
 	t.Setenv("PORT", "8081")

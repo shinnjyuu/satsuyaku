@@ -62,7 +62,7 @@ func (a *api) verify(r *http.Request, role string) (claims, bool) {
 func (a *api) admin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := a.verify(r, "admin"); !ok {
-			fail(w, 401, "请重新登录")
+			failCode(w, 401, "UNAUTHORIZED", "请重新登录")
 			return
 		}
 		next(w, r)
@@ -73,7 +73,7 @@ func (a *api) user(next func(http.ResponseWriter, *http.Request, Account)) http.
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, ok := a.verify(r, "user")
 		if !ok || c.UID <= 0 {
-			fail(w, 401, "请重新登录")
+			failCode(w, 401, "UNAUTHORIZED", "请重新登录")
 			return
 		}
 		if account, ok := a.currentAccount(w, r, c.UID, c.Version); ok {
@@ -90,7 +90,7 @@ func (a *api) currentAccount(w http.ResponseWriter, r *http.Request, id, version
 	case err != nil:
 		internalError(w)
 	case account.TokenVersion != version:
-		fail(w, 401, "请重新登录")
+		failCode(w, 401, "UNAUTHORIZED", "请重新登录")
 	default:
 		return account, true
 	}
@@ -143,7 +143,7 @@ func equalCredential(s, expected string) int {
 
 func (a *api) adminLogin(w http.ResponseWriter, r *http.Request) {
 	if a.logins.failureCount(r, false) >= loginFailureLimit {
-		fail(w, 429, "登录尝试过于频繁，请稍后重试")
+		failCode(w, 429, "LOGIN_RATE_LIMITED", "登录尝试过于频繁，请稍后重试")
 		return
 	}
 	var in credentials
@@ -152,7 +152,7 @@ func (a *api) adminLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if equalCredential(in.Username, a.cfg.AdminUser)&equalCredential(in.Password, a.cfg.AdminPass) != 1 {
 		a.logins.failureCount(r, true)
-		fail(w, 401, "凭据不正确")
+		failCode(w, 401, "INVALID_ADMIN_CREDENTIALS", "凭据不正确")
 		return
 	}
 	token := a.issue(claims{Role: "admin", Subject: in.Username, Expires: time.Now().Add(7 * 24 * time.Hour).Unix()})
@@ -161,7 +161,7 @@ func (a *api) adminLogin(w http.ResponseWriter, r *http.Request) {
 
 func (a *api) userLogin(w http.ResponseWriter, r *http.Request) {
 	if a.logins.failureCount(r, false) >= loginFailureLimit {
-		fail(w, 429, "登录尝试过于频繁，请稍后重试")
+		failCode(w, 429, "LOGIN_RATE_LIMITED", "登录尝试过于频繁，请稍后重试")
 		return
 	}
 	var in credentials
@@ -179,7 +179,7 @@ func (a *api) userLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if bcrypt.CompareHashAndPassword(hash, []byte(in.Password)) != nil || err != nil || len(in.Password) > 72 {
 		a.logins.failureCount(r, true)
-		fail(w, 401, "用户名或密码错误")
+		failCode(w, 401, "INVALID_CREDENTIALS", "用户名或密码错误")
 		return
 	}
 	token := a.issue(claims{Role: "user", Subject: u.Username, UID: u.ID, Version: u.TokenVersion, Expires: time.Now().Add(30 * 24 * time.Hour).Unix()})

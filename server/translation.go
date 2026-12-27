@@ -84,35 +84,35 @@ func readImage(r *http.Request) ([]byte, string, error) {
 
 func (a *api) translate(w http.ResponseWriter, r *http.Request, user Account) {
 	if r.ContentLength > maxUpload {
-		fail(w, 413, "请求体不能超过 20 MB")
+		failCode(w, 413, "PAYLOAD_TOO_LARGE", "请求体不能超过 20 MB")
 		return
 	}
 	select {
 	case a.uploads <- struct{}{}:
 		defer func() { <-a.uploads }()
 	case <-r.Context().Done():
-		fail(w, 429, "翻译请求过于频繁，请稍后重试")
+		failCode(w, 429, "TRANSLATE_RATE_LIMITED", "翻译请求过于频繁，请稍后重试")
 		return
 	case <-time.After(150 * time.Millisecond):
-		fail(w, 429, "翻译请求过于频繁，请稍后重试")
+		failCode(w, 429, "TRANSLATE_RATE_LIMITED", "翻译请求过于频繁，请稍后重试")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxUpload)
 	image, lang, err := readImage(r)
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		fail(w, 413, "请求体不能超过 20 MB")
+		failCode(w, 413, "PAYLOAD_TOO_LARGE", "请求体不能超过 20 MB")
 		return
 	}
 	if err != nil {
-		fail(w, 400, "图片数据无效")
+		failCode(w, 400, "INVALID_IMAGE", "图片数据无效")
 		return
 	}
 	mimeType := http.DetectContentType(image)
 	switch mimeType {
 	case "image/jpeg", "image/png", "image/webp", "image/gif":
 	default:
-		fail(w, 400, "仅支持 JPEG、PNG、WebP 或 GIF 图片")
+		failCode(w, 400, "UNSUPPORTED_IMAGE", "仅支持 JPEG、PNG、WebP 或 GIF 图片")
 		return
 	}
 	lang = strings.TrimSpace(lang)
@@ -120,7 +120,7 @@ func (a *api) translate(w http.ResponseWriter, r *http.Request, user Account) {
 		lang = "简体中文"
 	}
 	if !utf8.ValidString(lang) || utf8.RuneCountInString(lang) > 64 {
-		fail(w, 400, "目标语言无效")
+		failCode(w, 400, "INVALID_TARGET_LANG", "目标语言无效")
 		return
 	}
 	key, err := a.store.APIKey(r.Context())
@@ -129,7 +129,7 @@ func (a *api) translate(w http.ResponseWriter, r *http.Request, user Account) {
 		return
 	}
 	if strings.TrimSpace(key) == "" {
-		respond(w, 503, object{"error": "服务端尚未配置 API Key", "detail": "请管理员在 Web 控制台填写 DeepSeek API Key 后重试。"})
+		respond(w, 503, object{"code": "API_KEY_UNSET", "error": "服务端尚未配置 API Key", "detail": "请管理员在 Web 控制台填写 DeepSeek API Key 后重试。"})
 		return
 	}
 	start := time.Now()
@@ -140,22 +140,22 @@ func (a *api) translate(w http.ResponseWriter, r *http.Request, user Account) {
 	}
 	res := a.chat(r.Context(), key, translationRequest(lang, dataURL), 60*time.Second)
 	if res.invalidKey() {
-		respond(w, 502, object{"error": "上游返回 " + strconv.Itoa(res.status) + " " + http.StatusText(res.status), "detail": "DeepSeek API Key 无效，请在控制台更换。"})
+		respond(w, 502, object{"code": "UPSTREAM_INVALID_KEY", "error": "上游返回 " + strconv.Itoa(res.status) + " " + http.StatusText(res.status), "detail": "DeepSeek API Key 无效，请在控制台更换。"})
 		return
 	}
 	if res.problem != "" {
-		respond(w, 502, object{"error": "翻译服务调用失败", "detail": res.problem})
+		respond(w, 502, object{"code": "UPSTREAM_FAILED", "error": "翻译服务调用失败", "detail": res.problem})
 		return
 	}
 	result, ok := parseSelection(res.body)
 	// A misbehaving upstream can echo the image in a text field.
 	_, encoded, _ := strings.Cut(dataURL, ",")
 	if !ok || strings.Contains(result.Source, encoded) || strings.Contains(result.Translated, encoded) {
-		respond(w, 502, object{"error": "翻译服务调用失败", "detail": "上游响应格式无效"})
+		respond(w, 502, object{"code": "UPSTREAM_BAD_FORMAT", "error": "翻译服务调用失败", "detail": "上游响应格式无效"})
 		return
 	}
 	if result.NoText {
-		respond(w, 422, object{"error": "圈内没有识别到文字", "detail": "试着把整行文字完整地圈起来，笔迹闭合效果最好。"})
+		respond(w, 422, object{"code": "NO_TEXT", "error": "圈内没有识别到文字", "detail": "试着把整行文字完整地圈起来，笔迹闭合效果最好。"})
 		return
 	}
 	record, err := a.store.SaveTranslation(r.Context(), user.ID, Translation{
@@ -180,7 +180,7 @@ func (a *api) history(w http.ResponseWriter, r *http.Request, user Account) {
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n <= 0 {
-			fail(w, 400, "limit 无效")
+			failCode(w, 400, "INVALID_QUERY", "limit 无效")
 			return
 		}
 		limit = min(n, 200)
@@ -189,7 +189,7 @@ func (a *api) history(w http.ResponseWriter, r *http.Request, user Account) {
 	if raw := r.URL.Query().Get("before_id"); raw != "" {
 		id, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || id <= 0 {
-			fail(w, 400, "before_id 无效")
+			failCode(w, 400, "INVALID_QUERY", "before_id 无效")
 			return
 		}
 		beforeID = id
@@ -203,5 +203,5 @@ func (a *api) history(w http.ResponseWriter, r *http.Request, user Account) {
 }
 
 func (a *api) deleteTranslation(w http.ResponseWriter, r *http.Request, user Account) {
-	writeChange(w, a.store.DeleteTranslation(r.Context(), user.ID, pathID(r)), "记录不存在")
+	writeChange(w, a.store.DeleteTranslation(r.Context(), user.ID, pathID(r)), "RECORD_NOT_FOUND", "记录不存在")
 }

@@ -92,7 +92,7 @@ func (a *api) probe(w http.ResponseWriter, r *http.Request) {
 		key = strings.TrimSpace(stored)
 	}
 	if key == "" {
-		respond(w, 400, object{"ok": false, "status_code": 400, "latency_ms": 0, "message": "尚未配置 API Key"})
+		respond(w, 400, object{"ok": false, "code": "API_KEY_UNSET", "status_code": 400, "latency_ms": 0, "message": "尚未配置 API Key"})
 		return
 	}
 	start := time.Now()
@@ -100,9 +100,9 @@ func (a *api) probe(w http.ResponseWriter, r *http.Request) {
 		"model": model, "messages": []object{{"role": "user", "content": "ping"}}, "max_tokens": 4,
 		"thinking": object{"type": "disabled"},
 	}, 15*time.Second)
-	status, message := res.status, res.problem
+	status, message, code := res.status, res.problem, "UPSTREAM_ERROR"
 	if res.invalidKey() {
-		message = "Key 无效或已被吊销"
+		code, message = "INVALID_KEY", "Key 无效或已被吊销"
 	} else if message == "" {
 		var reply struct {
 			Choices []json.RawMessage `json:"choices"`
@@ -110,14 +110,14 @@ func (a *api) probe(w http.ResponseWriter, r *http.Request) {
 		}
 		if json.Unmarshal(res.body, &reply) != nil || (reply.Choices == nil && strings.TrimSpace(reply.ID) == "") {
 			res.problem = "上游响应格式无效"
-			status, message = 502, res.problem
+			code, status, message = "BAD_FORMAT", 502, res.problem
 		} else {
-			message = model + " 可用"
+			code, message = "OK", model+" 可用"
 		}
 	} else if status >= 200 && status < 300 {
 		status = 502
 	}
-	respond(w, 200, object{"ok": res.problem == "", "status_code": status, "latency_ms": time.Since(start).Milliseconds(), "message": message})
+	respond(w, 200, object{"code": code, "ok": res.problem == "", "status_code": status, "latency_ms": time.Since(start).Milliseconds(), "message": message})
 }
 
 type selection struct {

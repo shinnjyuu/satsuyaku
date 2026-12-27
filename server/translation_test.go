@@ -175,7 +175,7 @@ func TestTranslationAndHistory(t *testing.T) {
 	f.call("GET", "translations?before_id=-1", user, nil, 400)
 	f.call("GET", "translations?limit=0", user, nil, 400)
 	f.call("DELETE", "translations/2", user, nil, 200)
-	if got := f.call("DELETE", "translations/2", user, nil, 404); got["error"] != "记录不存在" {
+	if got := f.call("DELETE", "translations/2", user, nil, 404); got["code"] != "RECORD_NOT_FOUND" || got["error"] != "记录不存在" {
 		t.Fatal(got)
 	}
 	if items := list(user, ""); len(items) != 1 || items[0].(map[string]any)["id"] != 1.0 {
@@ -188,24 +188,24 @@ func TestTranslationFailures(t *testing.T) {
 	admin := f.admin()
 	user := f.create(admin, "user")
 	for _, tc := range []struct {
-		key             string
-		status          int
-		message, detail string
+		key                   string
+		status                int
+		code, message, detail string
 	}{
-		{"", 503, "服务端尚未配置 API Key", "请管理员在 Web 控制台填写 DeepSeek API Key 后重试。"},
-		{"empty", 422, "圈内没有识别到文字", "试着把整行文字完整地圈起来，笔迹闭合效果最好。"},
-		{"blank", 502, "翻译服务调用失败", "上游响应格式无效"},
-		{"missing", 502, "翻译服务调用失败", "上游响应格式无效"},
-		{"whitespace", 502, "翻译服务调用失败", "上游响应格式无效"},
-		{"unauthorized", 502, "上游返回 401 Unauthorized", "DeepSeek API Key 无效，请在控制台更换。"},
-		{"forbidden", 502, "上游返回 403 Forbidden", "DeepSeek API Key 无效，请在控制台更换。"},
-		{"limited", 502, "翻译服务调用失败", "try later"},
-		{"broken", 502, "翻译服务调用失败", "上游响应格式无效"},
-		{"echo", 502, "翻译服务调用失败", "上游响应格式无效"},
+		{"", 503, "API_KEY_UNSET", "服务端尚未配置 API Key", "请管理员在 Web 控制台填写 DeepSeek API Key 后重试。"},
+		{"empty", 422, "NO_TEXT", "圈内没有识别到文字", "试着把整行文字完整地圈起来，笔迹闭合效果最好。"},
+		{"blank", 502, "UPSTREAM_BAD_FORMAT", "翻译服务调用失败", "上游响应格式无效"},
+		{"missing", 502, "UPSTREAM_BAD_FORMAT", "翻译服务调用失败", "上游响应格式无效"},
+		{"whitespace", 502, "UPSTREAM_BAD_FORMAT", "翻译服务调用失败", "上游响应格式无效"},
+		{"unauthorized", 502, "UPSTREAM_INVALID_KEY", "上游返回 401 Unauthorized", "DeepSeek API Key 无效，请在控制台更换。"},
+		{"forbidden", 502, "UPSTREAM_INVALID_KEY", "上游返回 403 Forbidden", "DeepSeek API Key 无效，请在控制台更换。"},
+		{"limited", 502, "UPSTREAM_FAILED", "翻译服务调用失败", "try later"},
+		{"broken", 502, "UPSTREAM_BAD_FORMAT", "翻译服务调用失败", "上游响应格式无效"},
+		{"echo", 502, "UPSTREAM_BAD_FORMAT", "翻译服务调用失败", "上游响应格式无效"},
 	} {
 		f.call("PUT", "admin/deepseek-key", admin, keyInput{tc.key}, 200)
 		got := f.call("POST", "translate", user, object{"image_base64": png}, tc.status)
-		if got["error"] != tc.message || got["detail"] != tc.detail {
+		if got["code"] != tc.code || got["error"] != tc.message || got["detail"] != tc.detail {
 			t.Errorf("%q: %v", tc.key, got)
 		}
 	}

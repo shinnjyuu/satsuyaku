@@ -126,11 +126,10 @@ func TestProbeValidation(t *testing.T) {
 	f := setup(t)
 	token := f.admin()
 	for _, tc := range []struct {
-		body  string
-		valid bool
+		body, code string
 	}{
-		{"<html>", false}, {`{}`, false}, {`{"id":"ok"}`, true}, {`{"choices":[]}`, true},
-		{`{"id":"ok"}` + strings.Repeat(" ", 2<<20), false},
+		{"<html>", "BAD_FORMAT"}, {`{}`, "BAD_FORMAT"}, {`{"id":"ok"}`, "OK"}, {`{"choices":[]}`, "OK"},
+		{`{"id":"ok"}` + strings.Repeat(" ", 2<<20), "UPSTREAM_ERROR"},
 	} {
 		mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, tc.body) }))
 		f.cfg.DeepSeekBaseURL = mock.URL
@@ -138,7 +137,8 @@ func TestProbeValidation(t *testing.T) {
 		got := f.call("POST", "admin/deepseek-test", token, keyInput{"test"}, 200)
 		f.server.Close()
 		mock.Close()
-		if got["ok"] != tc.valid || !tc.valid && got["status_code"] != 502.0 {
+		valid := tc.code == "OK"
+		if got["code"] != tc.code || got["ok"] != valid || !valid && got["status_code"] != 502.0 {
 			t.Error(got)
 		}
 	}

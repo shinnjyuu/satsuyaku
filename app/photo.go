@@ -20,6 +20,12 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
+var (
+	errPhotoSize         = errors.New("图片文件超过 64 MiB")
+	errPhotoDimensions   = errors.New("图片尺寸过大")
+	errInvalidDimensions = errors.New("无效图片尺寸")
+)
+
 //go:embed resources/menu.jpg
 var menuJPEG []byte
 
@@ -43,14 +49,14 @@ const maxPhotoEdge = 2400
 
 func decodePhoto(data []byte) (image.Image, error) {
 	if len(data) > maxPhotoBytes {
-		return nil, errors.New("图片文件超过 64 MiB")
+		return nil, errPhotoSize
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 12000 || cfg.Height > 12000 || cfg.Width*cfg.Height > 50_000_000 {
-		return nil, errors.New("图片尺寸过大")
+		return nil, errPhotoDimensions
 	}
 	var tiff []byte
 	switch format {
@@ -539,7 +545,7 @@ func chaikin(points []Point) []Point {
 func compositeImage(img image.Image, lines []stroke, baseFitWidth float32) ([]byte, error) {
 	b := img.Bounds()
 	if b.Empty() || baseFitWidth <= 0 {
-		return nil, errors.New("无效图片尺寸")
+		return nil, errInvalidDimensions
 	}
 	w, h := b.Dx(), b.Dy()
 	if max(w, h) > exportMaxEdge {

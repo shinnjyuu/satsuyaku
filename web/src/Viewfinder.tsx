@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useI18n } from './i18n'
 
 const INK =
   'M191.7 134.6Q188.2 124.3 184.5 117.5Q180.5 114.2 176.5 114.6Q172.4 118.7 168.5 126.4Q164.7 137.4 161.3 151.7Q158.2 168.8 155.7 188.5Q153.6 210.4 152.2 233.9Q151.3 258.6 151.1 284.1Q151.5 309.7 152.5 334.9Q154.0 359.3 156.0 382.2Q158.4 403.3 161.2 422.0Q164.4 438.1 167.7 451.1Q171.3 460.7 174.9 466.9Q178.7 469.3 182.4 468.0Q186.2 463.0 189.8 454.4Q193.2 442.3 196.5 427.0Q199.5 408.7 202.1 388.0Q204.3 365.0 206.0 340.5Q207.2 314.7 207.8 288.4Q207.7 262.0 207.1 236.0Q205.7 211.1 203.8 187.7Q201.3 166.3 198.2 147.4Q194.7 131.4 190.8 118.7Q186.7 109.4 182.4 103.9Q178.1 102.3 173.9 104.5'
 
 function Screen({ snap }: { snap: boolean }) {
+  const { t: { demo }, locale } = useI18n()
   return (
     <div className="ph-screen">
       <div className="ph-photo" />
@@ -42,7 +44,7 @@ function Screen({ snap }: { snap: boolean }) {
           </svg>
         </span>
         <span className="ph-lang ph-glass">
-          <em>AUTO →</em>简体中文
+          <em>AUTO →</em>{demo.target}
         </span>
         <span className="ph-btn ph-glass">
           <svg viewBox="0 0 24 24">
@@ -54,7 +56,7 @@ function Screen({ snap }: { snap: boolean }) {
       </div>
       <div className="ph-hint ph-glass">
         <b />
-        圈出要翻译的文字
+        {demo.hint}
       </div>
       <div className="ph-scan" />
       <div className="ph-bottom live">
@@ -69,7 +71,7 @@ function Screen({ snap }: { snap: boolean }) {
         <span className="ph-zoom ph-glass">1×</span>
       </div>
       <div className="ph-bottom frozen">
-        <span className="ph-pill ph-glass">重拍</span>
+        <span className="ph-pill ph-glass">{demo.retake}</span>
         <span className="ph-go">譯</span>
         <span className="ph-r">
           <span className="ph-glass">
@@ -88,7 +90,7 @@ function Screen({ snap }: { snap: boolean }) {
       <div className="ph-sheet">
         <div className="ph-handle" />
         <div className="ph-meta">
-          <span>自动识别 → 简体中文</span>
+          <span>{demo.meta}</span>
           <span>0.9 s</span>
         </div>
         <div className="ph-src" lang="ja">
@@ -96,7 +98,7 @@ function Screen({ snap }: { snap: boolean }) {
         </div>
         <div className="ph-rule" />
         <div className="ph-dst">
-          <span>炙烤鲷鱼刺身 · 980 日元</span>
+          <span lang={locale === 'zh' ? 'zh-CN' : 'en'}>{demo.destination}</span>
           <i className="ph-copy">
             <svg viewBox="0 0 24 24">
               <rect x="8.5" y="8.5" width="11" height="11" rx="2.5" />
@@ -105,8 +107,8 @@ function Screen({ snap }: { snap: boolean }) {
           </i>
         </div>
         <div className="ph-acts">
-          <span>继续圈选</span>
-          <span>拍下一张</span>
+          <span>{demo.more}</span>
+          <span>{demo.next}</span>
         </div>
       </div>
       <div className={snap ? 'ph-curtain snap' : 'ph-curtain'} />
@@ -126,6 +128,7 @@ const result = timeline.length - 1
 const reducedMotion = '(prefers-reduced-motion: reduce)'
 
 export function Viewfinder() {
+  const { t: { demo } } = useI18n()
   const stage = useRef<HTMLElement>(null)
   const phone = useRef<HTMLDivElement>(null)
   const [index, setIndex] = useState(() => (matchMedia(reducedMotion).matches ? result : 0))
@@ -207,7 +210,7 @@ export function Viewfinder() {
   }, [])
 
   return (
-    <figure ref={stage} className="stage rv" aria-label="取景、圈选、译文演示">
+    <figure ref={stage} className="stage rv" aria-label={demo.aria}>
       <svg className="rings" viewBox="0 0 100 100" aria-hidden="true">
         <circle cx="50" cy="50" r="49.6" strokeWidth=".18" />
         <circle cx="50" cy="50" r="40" strokeWidth=".14" strokeDasharray=".4 1.2" />
@@ -223,7 +226,7 @@ export function Viewfinder() {
         <Screen snap={snap} />
       </div>
       <div className="steps-live" aria-hidden="true">
-        {['取景', '圈选', '译文'].map((label, i) => (
+        {demo.stages.map((label, i) => (
           <span key={label} className={i === step ? 'on' : undefined}>
             {label}
           </span>

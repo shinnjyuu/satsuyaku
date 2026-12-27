@@ -75,13 +75,13 @@ func (a *api) setKey(w http.ResponseWriter, r *http.Request) {
 
 var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9_.-]{2,32}$`)
 
-func passwordHash(w http.ResponseWriter, password, kind string) (string, bool) {
+func passwordHash(w http.ResponseWriter, password, code, message string) (string, bool) {
 	if utf8.RuneCountInString(password) < 6 {
-		fail(w, 400, kind+"密码至少 6 位")
+		failCode(w, 400, code, message)
 		return "", false
 	}
 	if len(password) > 72 {
-		fail(w, 400, "密码不能超过 72 字节")
+		failCode(w, 400, "PASSWORD_TOO_LONG", "密码不能超过 72 字节")
 		return "", false
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
@@ -98,16 +98,16 @@ func (a *api) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !usernamePattern.MatchString(in.Username) {
-		fail(w, 400, "用户名需为 2–32 位字母、数字或 _ . -")
+		failCode(w, 400, "INVALID_USERNAME", "用户名需为 2–32 位字母、数字或 _ . -")
 		return
 	}
-	hash, ok := passwordHash(w, in.Password, "初始")
+	hash, ok := passwordHash(w, in.Password, "INITIAL_PASSWORD_TOO_SHORT", "初始密码至少 6 位")
 	if !ok {
 		return
 	}
 	u, err := a.store.CreateUser(r.Context(), in.Username, hash)
 	if errors.Is(err, errDuplicate) {
-		fail(w, 409, "用户名已存在")
+		failCode(w, 409, "USERNAME_EXISTS", "用户名已存在")
 		return
 	}
 	if err != nil {
@@ -122,13 +122,13 @@ func (a *api) resetPassword(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in, false) {
 		return
 	}
-	hash, ok := passwordHash(w, in.Password, "新")
+	hash, ok := passwordHash(w, in.Password, "NEW_PASSWORD_TOO_SHORT", "新密码至少 6 位")
 	if !ok {
 		return
 	}
-	writeChange(w, a.store.ResetPassword(r.Context(), pathID(r), hash), "用户不存在")
+	writeChange(w, a.store.ResetPassword(r.Context(), pathID(r), hash), "USER_NOT_FOUND", "用户不存在")
 }
 
 func (a *api) deleteUser(w http.ResponseWriter, r *http.Request) {
-	writeChange(w, a.store.DeleteUser(r.Context(), pathID(r)), "用户不存在")
+	writeChange(w, a.store.DeleteUser(r.Context(), pathID(r)), "USER_NOT_FOUND", "用户不存在")
 }

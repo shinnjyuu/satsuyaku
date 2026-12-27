@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -215,13 +216,13 @@ func TestClientFlow(t *testing.T) {
 	}
 	d.shot("settings")
 	d.tap("目标语言")
-	d.typeIn("其他语言", "Français")
+	d.typeIn("其他语言", "粤语")
 	d.tap("使用")
-	if saved.Lang != "Français" {
+	if saved.Lang != "粤语" {
 		t.Fatal(saved)
 	}
 	d.tap("目标语言")
-	d.shows("CUSTOM", "Français")
+	d.shows("CUSTOM", "粤语")
 	d.tap("关闭")
 	d.tap("退出登录")
 	d.shows("已退出登录", "连接")
@@ -645,5 +646,207 @@ func TestFrozenPointerAndPinch(t *testing.T) {
 	d.Pinch(ui.Point{X: 140, Y: 680}, 1.5)
 	if got := a.viewport.Peek(); got.scale != 3 {
 		t.Fatalf("overlay blocked captured-photo pinch: %+v", got)
+	}
+}
+
+func TestTargetLanguagePresets(t *testing.T) {
+	a := newApp(config{Lang: "日本語"})
+	a.page.Set(settings)
+	d := mount(t, a)
+	for _, first := range []string{"JA", "CUSTOM"} {
+		d.tap("目标语言")
+		codes := []string{"ZH", "TW", "EN", "JA", "KO", "FR", "DE", "ES", "IT", "PT", "RU", "VI", "TH", "ID"}
+		d.shows("简体中文", "繁體中文", "English", "日本語", "한국어", "Français", "Deutsch", "Español", "Italiano", "Português", "Русский", "Tiếng Việt", "ไทย", "Bahasa Indonesia")
+		top, ok := d.Find(first)
+		if !ok || len(targetLanguagePresets) != 14 {
+			t.Fatal(first, d.Texts())
+		}
+		previous := top.Y
+		for _, code := range codes {
+			if code == first {
+				continue
+			}
+			r, ok := d.Find(code)
+			if !ok || r.Y <= previous {
+				t.Fatalf("expected %s after y=%v, got %+v", code, previous, r)
+			}
+			previous = r.Y
+		}
+		if r, ok := d.Find("其他语言"); !ok || r.Y+r.H > 844 || r.Y-top.Y > 330 {
+			t.Fatalf("custom input %+v, first row %+v", r, top)
+		}
+		if first == "JA" {
+			d.typeIn("其他语言", " 粤语 ")
+			d.tap("使用")
+			if a.cfg.Lang != "粤语" {
+				t.Fatal(a.cfg.Lang)
+			}
+		} else {
+			d.shows("粤语")
+			d.tap("关闭")
+		}
+	}
+}
+
+func TestSwitchUILanguage(t *testing.T) {
+	mygo.App.SetPath(mygo.PathUserData, t.TempDir())
+	t.Cleanup(func() { mygo.App.SetPath(mygo.PathUserData, "") })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"items":[]}`))
+	}))
+	defer srv.Close()
+	a := newApp(config{Server: srv.URL, Token: "session", Lang: "粤语"})
+	a.persist = saveConfig
+	d := mount(t, a)
+	d.wait()
+	d.tap("设置")
+	d.tap("界面语言")
+	d.shows("跟随系统", "简体中文", "English", "日本語")
+	d.shot("ui-languages")
+	d.tap("English")
+	d.shows("Settings", "Target Language", "App Language", "Sign Out", "App language · English")
+	d.shot("settings-en")
+	if cfg := loadConfig(); cfg.UILang != "en" || cfg.Lang != "粤语" || cfg.Token != "session" {
+		t.Fatal(cfg)
+	}
+	d.tap("Back")
+	d.tap("Shutter")
+	d.wait()
+	d.shows("Circle or brush text to translate", "粤语")
+	d.tap("Retake")
+	d.tap("History")
+	d.wait()
+	d.shows("No translations yet")
+	d.tap("Back")
+	d.tap("Settings")
+	d.tap("App Language")
+	d.tap("日本語")
+	d.shows("設定", "翻訳先言語", "表示言語", "ログアウト", "表示言語 · 日本語")
+	d.shot("settings-ja")
+	d.tap("戻る")
+	d.tap("シャッター")
+	d.wait()
+	d.shows("翻訳したい文字を囲むか塗る", "粤语")
+	d.tap("撮り直す")
+	d.tap("設定")
+	d.tap("ログアウト")
+	d.shows("接続", "ログアウトしました")
+	if saved := loadConfig(); saved.Lang != "粤语" || saved.UILang != "ja" || saved.Token != "" || a.cfg.Token != "" {
+		t.Fatal(saved, a.cfg)
+	}
+}
+
+func TestLocaleResolution(t *testing.T) {
+	for _, tc := range []struct {
+		choice string
+		tags   []string
+		want   locale
+	}{
+		{"", []string{"zh-Hans-CN"}, localeZH}, {"", []string{"ja-JP"}, localeJA},
+		{"", []string{"en-US"}, localeEN}, {"", []string{"fr-FR"}, localeEN},
+		{"", []string{"fr-FR", "JA-jp", "en"}, localeJA}, {"ja", []string{"zh"}, localeJA},
+		{"en", []string{"ja"}, localeEN}, {"zh", []string{"en"}, localeZH},
+	} {
+		if got := resolveLocale(tc.choice, tc.tags); got != tc.want {
+			t.Errorf("%+v got %s", tc, got)
+		}
+	}
+	for tag, want := range map[string]string{"JA-jp": "日本語", "en-US": "English", "zh-Hans-CN": "简体中文", "": "简体中文"} {
+		t.Setenv("SATSUYAKU_LOCALE", tag)
+		a := newApp(config{UILang: "unknown"})
+		if a.cfg.Lang != want || a.cfg.UILang != "" {
+			t.Fatal(tag, a.cfg)
+		}
+		a.cancel()
+	}
+}
+
+func TestLocalizedErrors(t *testing.T) {
+	for _, tc := range []struct{ code, en, ja string }{
+		{"NO_TEXT", "No text detected in the selection", "選択範囲に文字が見つかりませんでした"},
+		{"USER_DELETED", "This account was deleted by an administrator", "このアカウントは管理者に削除されました"},
+		{"INVALID_CREDENTIALS", "Incorrect username or password", "ユーザー名またはパスワードが違います"},
+	} {
+		original := &apiError{Code: tc.code, Message: "自定义错误", Detail: "自定义详情"}
+		for loc, want := range map[locale]string{localeEN: tc.en, localeJA: tc.ja, localeZH: "自定义错误"} {
+			if got := localizeErrorText(original, loc); got != want {
+				t.Error(tc.code, loc, got)
+			}
+			if tc.code == "NO_TEXT" {
+				a := newApp(config{UILang: string(loc)})
+				a.page.Set(result)
+				a.photo = sample()
+				a.problem = original
+				d := mount(t, a)
+				d.shows(want, localizeAPIError(original, loc).Detail)
+			}
+		}
+		if original.Detail != "自定义详情" || original.Message != "自定义错误" {
+			t.Fatal("modified API response")
+		}
+	}
+}
+
+func TestLocalDiagnostics(t *testing.T) {
+	for _, err := range []error{errServerURL, errMissingToken, errPhotoSize, errPhotoDimensions, errInvalidDimensions,
+		errAPKSize, errUpdateHTTPS, errUpdateRedirects, errReleaseVersion, errMissingAPK, errMissingChecksum, errIncompatibleAPK, errIncompleteAPK, errAPKChecksum,
+		&mygo.NativeError{Code: "Denied", Message: "未授予安装未知应用权限"}} {
+		zh, en, ja := localizeErrorText(err, localeZH), localizeErrorText(err, localeEN), localizeErrorText(err, localeJA)
+		if zh != err.Error() || zh == en || zh == ja || en == ja || en == "" || ja == "" {
+			t.Error(zh, en, ja)
+		}
+	}
+}
+
+func TestLocalizedLoginAndRevocation(t *testing.T) {
+	for _, tc := range []struct{ lang, username, password, connect, invalid, deleted string }{
+		{"en", "Username", "Password", "Connect", "Incorrect username or password", "This account was deleted by an administrator"},
+		{"ja", "ユーザー名", "パスワード", "接続", "ユーザー名またはパスワードが違います", "このアカウントは管理者に削除されました"},
+	} {
+		t.Run(tc.lang, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+				if r.URL.Path == "/api/auth/me" {
+					w.Write([]byte(`{"code":"USER_DELETED","error":"该账号已被管理员删除"}`))
+				} else {
+					w.Write([]byte(`{"code":"INVALID_CREDENTIALS","error":"用户名或密码错误"}`))
+				}
+			}))
+			defer srv.Close()
+			a := newApp(config{Server: srv.URL, Token: "old", UILang: tc.lang})
+			d := mount(t, a)
+			d.wait()
+			d.shows(tc.deleted)
+			// In Japanese the visible heading and field share the same name.
+			for _, field := range []struct{ label, value string }{{tc.username, "mai"}, {tc.password, "wrong"}} {
+				input, ok := d.AccessByRole(ui.RoleTextField, field.label)
+				if !ok || input.Offscreen {
+					t.Fatalf("missing input %q", field.label)
+				}
+				r := input.Bounds
+				d.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
+				d.Type(field.value)
+				d.Frame()
+			}
+			d.tap(tc.connect)
+			d.wait()
+			d.shows(tc.invalid)
+		})
+	}
+}
+
+func TestFollowSystem(t *testing.T) {
+	t.Setenv("SATSUYAKU_LOCALE", "en-US")
+	a := newApp(config{UILang: "ja"})
+	a.page.Set(settings)
+	d := mount(t, a)
+	d.tap("表示言語")
+	d.tap("システム")
+	d.shows("Settings", "System  ›", "日本語  ›")
+	a.sysLocale.Set(localeZH)
+	d.Frame()
+	d.shows("设置", "跟随系统  ›", "日本語  ›")
+	if a.cfg.UILang != "" || a.cfg.Lang != "日本語" {
+		t.Fatal(a.cfg)
 	}
 }

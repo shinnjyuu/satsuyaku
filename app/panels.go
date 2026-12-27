@@ -19,16 +19,17 @@ var logoSVG []byte
 var logoMark = ui.MustParseSVG(logoSVG)
 
 func (a *app) panel(page screen) {
-	title := "设置"
+	m := a.t()
+	title := m.settings
 	sub := ui.NewSignal("")
 	if page == history {
-		title = "记录"
+		title = m.records
 	}
 	safe := a.c.SafeArea()
 	ui.Shortcut(0, ui.KeyEscape, a.retake)
 	ui.Column().Key("v-"+string(page)).Style(fill, s.Background(white), s.Padding(func() s.Edges { return s.Pad(max(10, 62-safe.Get().Top), 0, 0, 0) }), s.Enter(s.TranslatePercent(100, 0)), slide).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(0, 22)).Children(func() {
-			button("b-back", "返回", a.retake, s.Width(40), s.Height(40), s.X(-10)).Children(func() { icon("back", ink) })
+			button("b-back", m.back, a.retake, s.Width(40), s.Height(40), s.X(-10)).Children(func() { icon("back", ink) })
 			spacer(14)
 			text(title, 32, ink).Style(s.FontWeight(s.Bold))
 			if page == history {
@@ -50,23 +51,29 @@ func (a *app) panel(page screen) {
 
 func group(title string) { meta(title, 10, muted).Style(s.LetterSpacing(1.4), s.Padding(22, 0, 6, 0)) }
 func chip(key, title string, fn func()) ui.Element {
-	return button(key, title, fn, s.Padding(0, 12), s.Height(32), s.BorderWidth(1), s.BorderColor(s.Hex("#dcdcdc"))).Children(func() { text(title, 12, ink) })
+	return button(key, title, fn, s.Padding(0, 9), s.Height(32), s.BorderWidth(1), s.BorderColor(s.Hex("#dcdcdc"))).Children(func() { text(title, 12, ink) })
 }
 
-func dayLabel(at, now time.Time) string {
+func dayLabel(at, now time.Time, locales ...locale) string {
+	loc := localeZH
+	if len(locales) > 0 {
+		loc = locales[0]
+	}
+	m := catalogs[loc]
 	at = at.In(now.Location())
 	switch at.Format(time.DateOnly) {
 	case now.Format(time.DateOnly):
-		return "TODAY · 今天"
+		return m.today
 	case now.AddDate(0, 0, -1).Format(time.DateOnly):
-		return "YESTERDAY · 昨天"
+		return m.yesterday
 	}
 	return at.Format("1/2")
 }
 
 func (a *app) historyView(sub *ui.Signal[string]) {
+	m := a.t()
 	rows := ui.NewSignalFunc[[]translation](nil, slices.Equal)
-	status := ui.NewSignal("加载中…")
+	status := ui.NewSignal(m.loading)
 	opened := ui.NewSignal(int64(0))
 	a.work(func(ctx context.Context, c api, post postFunc) {
 		items, err := c.history(ctx)
@@ -75,8 +82,8 @@ func (a *app) historyView(sub *ui.Signal[string]) {
 				return
 			}
 			if err != nil {
-				status.Set(err.Error())
-				sub.Set("获取记录失败")
+				status.Set(localizeErrorText(err, a.peekLocale()))
+				sub.Set(m.loadFailed)
 				return
 			}
 			rows.Set(items)
@@ -85,7 +92,7 @@ func (a *app) historyView(sub *ui.Signal[string]) {
 	})
 	ui.Effect(func() {
 		if status.Get() == "" {
-			sub.Set(fmt.Sprintf("共 %d 条", len(rows.Get())))
+			sub.Set(fmt.Sprintf(m.count, len(rows.Get())))
 		}
 	})
 	ui.Dynamic(func() {
@@ -96,8 +103,8 @@ func (a *app) historyView(sub *ui.Signal[string]) {
 		}
 		if len(items) == 0 {
 			ui.Column().Style(s.Align(s.Center), s.Padding(120, 0), s.Gap(10)).Children(func() {
-				text("空", 40, s.Hex("#dcdcdc"))
-				text("还没有翻译记录", 13, light)
+				text(m.empty, 40, s.Hex("#dcdcdc"))
+				text(m.emptyHistory, 13, light)
 			})
 			return
 		}
@@ -107,7 +114,7 @@ func (a *app) historyView(sub *ui.Signal[string]) {
 			at := time.UnixMilli(r.Created).Local()
 			if d := at.Format(time.DateOnly); day != d {
 				day = d
-				group(dayLabel(at, now))
+				group(dayLabel(at, now, a.locale()))
 			}
 			id := fmt.Sprint(r.ID)
 			ui.Column().Key("record-"+id).Label(r.Translated).Role(ui.RoleButton).Style(s.Padding(16, 0), s.Gap(6), s.Width(s.Fill), s.Pressed(s.Background(pale))).OnClick(func() {
@@ -144,27 +151,27 @@ func (a *app) historyView(sub *ui.Signal[string]) {
 								return
 							}
 							if err != nil {
-								a.notify(err.Error())
+								a.notify(localizeErrorText(err, a.peekLocale()))
 								deleting.Set(false)
 								confirm.Set(false)
 								return
 							}
 							rows.Set(slices.DeleteFunc(slices.Clone(rows.Peek()), func(t translation) bool { return t.ID == r.ID }))
 							opened.Set(0)
-							a.notify("已删除 1 条记录")
+							a.notify(m.deleted)
 						})
 					})
 				}
-				ui.Row().Style(s.Gap(8), s.Padding(0, 0, 16, 0)).Children(func() {
-					chip("copy-src-"+id, "复制原文", func() { a.copy(r.Source, "原文已复制") })
-					chip("copy-dst-"+id, "复制译文", func() { a.copy(r.Translated, "译文已复制") })
+				ui.Row().Style(s.Gap(6), s.Padding(0, 0, 16, 0)).Children(func() {
+					chip("copy-src-"+id, m.copySource, func() { a.copy(r.Source, m.sourceCopied) })
+					chip("copy-dst-"+id, m.copyTranslation, func() { a.copy(r.Translated, m.copied) })
 					label := func() string {
 						if confirm.Get() {
-							return "确认删除"
+							return m.confirm
 						}
-						return "删除"
+						return m.delete
 					}
-					button("delete-"+id, "删除", remove, s.Padding(0, 12), s.Height(32), s.BorderWidth(1), s.BorderColor(rule), s.When(confirm, s.Background(ink))).Disabled(deleting).Label(label).Children(func() {
+					button("delete-"+id, m.delete, remove, s.Padding(0, 9), s.Height(32), s.BorderWidth(1), s.BorderColor(rule), s.When(confirm, s.Background(ink))).Disabled(deleting).Label(label).Children(func() {
 						ui.Text(label).Style(s.FontSize(12), s.TextColor(ink), s.When(confirm, s.TextColor(white)))
 					})
 				})
@@ -198,9 +205,9 @@ func (a *app) checkUpdate() {
 		post(func() {
 			a.update.Set(updateState{current: err == nil && r == nil, release: r})
 			if err != nil {
-				a.notify("检查更新失败 · " + err.Error())
+				a.notify(a.tp().checkFailed + localizeErrorText(err, a.peekLocale()))
 			} else if r == nil {
-				a.notify("当前已是最新版本")
+				a.notify(a.tp().latest)
 			}
 		})
 	})
@@ -219,16 +226,17 @@ func (a *app) download(r *release) {
 		post(func() {
 			a.update.Set(updateState{release: r})
 			if err != nil {
-				a.notify(err.Error())
+				a.notify(localizeErrorText(err, a.peekLocale()))
 			} else {
-				a.notify("已打开系统安装程序")
+				a.notify(a.tp().installerOpened)
 			}
 		})
 	})
 }
 
 func (a *app) settingsView() {
-	group("INSTANCE")
+	m := a.t()
+	group(m.instance)
 	row := func(label string, value func() string) ui.Element {
 		r := ui.Row().Style(between, s.Height(54), s.Gap(12)).Children(func() {
 			text(label, 14.5, gray).Style(s.NoShrink(true))
@@ -237,24 +245,25 @@ func (a *app) settingsView() {
 		divider()
 		return r
 	}
-	row("服务器", func() string { _, host, _ := strings.Cut(a.cfg.Server, "://"); return host })
-	row("账号", func() string { return a.user.Get() })
-	row("目标语言", func() string { return a.lang.Get() + "  ›" }).Key("st-lang-row").Role(ui.RoleButton).Label("目标语言").OnClick(a.openLanguages)
-	group("VERSION")
+	row(m.server, func() string { _, host, _ := strings.Cut(a.cfg.Server, "://"); return host })
+	row(m.account, func() string { return a.user.Get() })
+	row(m.targetLanguage, func() string { return a.lang.Get() + "  ›" }).Key("st-lang-row").Role(ui.RoleButton).Label(m.targetLanguage).OnClick(a.openLanguages)
+	row(m.appLanguage, func() string { return a.t().languageName(a.uiLang.Get()) + "  ›" }).Key("st-uilang-row").Role(ui.RoleButton).Label(m.appLanguage).OnClick(func() { a.uiLanguageSheet.Set(true) })
+	group(m.version)
 	ui.Row().Style(between, s.Padding(20, 0, 18, 0)).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
 			ui.Image(logoMark).Style(s.Width(52), s.Height(52), s.Radius(15), s.NoShrink(true))
 			ui.Column().Style(s.Gap(4)).Children(func() {
-				meta("INSTALLED", 10, muted)
+				meta(m.installed, 10, muted)
 				meta("v"+Version, 30, ink)
 			})
 		})
 		ui.DynamicOn(a.update.Get, func(st updateState) {
-			label := "检查更新"
+			label := m.check
 			if st.checking {
-				label = "检查中…"
+				label = m.checking
 			} else if st.current {
-				label = "已是最新"
+				label = m.current
 			}
 			chip("b-check", label, a.checkUpdate).Disabled(st.checking || st.downloading)
 		})
@@ -274,9 +283,9 @@ func (a *app) settingsView() {
 			for _, note := range r.notes() {
 				text("—  "+note, 13, gray).Style(s.Width(s.Fill), s.LineHeight(1.5))
 			}
-			label := "下载并安装"
+			label := m.download
 			if st.downloading {
-				label = "下载中…"
+				label = m.downloading
 				ui.Box().Style(s.Width(s.Fill), s.Height(2), s.Background(rule)).Children(func() {
 					ui.Box().Style(s.Height(2), s.Background(ink), s.Dynamic(func() s.Attr { return s.Width(s.Percent(a.progress.Get().pct())) }))
 				})
@@ -291,14 +300,14 @@ func (a *app) settingsView() {
 			ui.DynamicOn(func() bool { return st.downloading && a.progress.Get().pct() == 100 }, func(installing bool) {
 				title := label
 				if installing {
-					title = "正在安装…"
+					title = m.installing
 				}
 				pill("b-dl", title, 48, ink, white, func() { a.download(r) }).Style(s.Width(s.Fill)).Disabled(st.downloading)
 			})
 		})
 	})
 	spacer(22)
-	button("b-logout", "退出登录", func() { a.logout("") }, s.Height(44), s.AlignSelf(s.Start)).Children(func() {
-		text("退出登录", 14, gray).Style(s.Underline(true), s.UnderlineOffset(4))
+	button("b-logout", m.signOut, func() { a.logout("") }, s.Height(44), s.AlignSelf(s.Start)).Children(func() {
+		text(m.signOut, 14, gray).Style(s.Underline(true), s.UnderlineOffset(4))
 	})
 }

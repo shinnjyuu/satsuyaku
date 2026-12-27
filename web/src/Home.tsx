@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
+import { useI18n } from './i18n'
 import { Viewfinder } from './Viewfinder'
 
 export const repository = 'https://github.com/shinnjyuu/satsuyaku'
 
 function Health({ visible }: { visible: boolean }) {
-  const [status, setStatus] = useState<string | null>('实例在线')
+  const { t: { home } } = useI18n()
+  const [status, setStatus] = useState<string | null>()
   useEffect(() => {
     const controller = new AbortController()
     async function check() {
@@ -12,7 +14,7 @@ function Health({ visible }: { visible: boolean }) {
         const response = await fetch('/api/health', { signal: controller.signal })
         const data = await response.json()
         if (!response.ok || data.ok !== true || typeof data.version !== 'string' || !data.version.trim()) throw new Error()
-        setStatus('实例在线 · v' + data.version)
+        setStatus(data.version)
       } catch {
         if (!controller.signal.aborted) setStatus(null)
       }
@@ -20,13 +22,14 @@ function Health({ visible }: { visible: boolean }) {
     check()
     return () => controller.abort()
   }, [])
-  return <span className={`health rv${visible ? ' in' : ''}${status ? '' : ' off'}`} role="status">
-    <i /><span>{status ?? '实例暂不可用'}</span>
+  return <span className={`health rv${visible ? ' in' : ''}${status === null ? ' off' : ''}`} role="status">
+    <i /><span>{status === null ? home.offline : status ? home.version + status : home.online}</span>
   </span>
 }
 
 function Endpoint() {
-  const [feedback, setFeedback] = useState<{ text: string }>()
+  const { t: { home } } = useI18n()
+  const [feedback, setFeedback] = useState<{ key: 'copied' | 'manual' }>()
   useEffect(() => {
     if (!feedback) return
     const timer = setTimeout(() => setFeedback(undefined), 2000)
@@ -36,25 +39,20 @@ function Endpoint() {
   async function copy() {
     try {
       await navigator.clipboard.writeText(location.origin)
-      setFeedback({ text: '已复制' })
+      setFeedback({ key: 'copied' })
     } catch {
-      setFeedback({ text: '请手动复制' })
+      setFeedback({ key: 'manual' })
     }
   }
 
   return <div className="endpoint rv">
-    <span>实例地址</span><code>{location.origin}</code>
-    <button onClick={copy} aria-live="polite">{feedback?.text || '复制'}</button>
+    <span>{home.endpoint}</span><code>{location.origin}</code>
+    <button onClick={copy} aria-live="polite">{feedback ? home[feedback.key] : home.copy}</button>
   </div>
 }
 
-const steps = [
-  ['开屏即拍', '打开即是取景器，没有跳转，也无需二次确认。'],
-  ['落笔即译', '在照片上随手一圈，任意语言都能识别。'],
-  ['私有可控', '部署在自己的服务器上，应用内一键更新。'],
-]
-
 export function Home() {
+  const { t: { home } } = useI18n()
   const main = useRef<HTMLElement>(null)
   const [healthVisible, setHealthVisible] = useState(false)
 
@@ -79,20 +77,20 @@ export function Home() {
       <section className="hero">
         <div className="copy">
           <Health visible={healthVisible} />
-          <h1 className="rv"><span>拍下，</span><span>圈出，</span><span>即译。</span></h1>
-          <p className="lede rv">随身的取景翻译。打开即是取景器，指尖圈出文字，译文随即呈现。</p>
+          <h1 className="rv">{home.hero.map(line => <span key={line}>{line}</span>)}</h1>
+          <p className="lede rv">{home.lede}</p>
           <a className="cta rv" href={repository + '/releases/latest'}>
             <svg className="ico" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M12 4v11m-5-5 5 5 5-5M5 19h14" />
             </svg>
-            下载 Android 版
+            {home.cta}
           </a>
           <Endpoint />
         </div>
         <Viewfinder />
       </section>
       <ol className="steps">
-        {steps.map(([title, description], i) => <li className="rv" key={title}>
+        {home.steps.map(([title, description], i) => <li className="rv" key={i}>
           <span className="n">0{i + 1}</span>
           <h2>{title}</h2>
           <p>{description}</p>
