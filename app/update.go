@@ -5,13 +5,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -38,11 +41,15 @@ func cleanUpdates(dir string) {
 
 type updater struct {
 	baseURL string
+	webURL  string
 	client  *http.Client
 }
 
 func githubUpdater() updater {
-	return updater{"https://api.github.com/repos/" + repo, &http.Client{Timeout: 10 * time.Minute}}
+	return updater{
+		webURL: "https://github.com/" + repo,
+		client: &http.Client{Timeout: 10 * time.Minute},
+	}
 }
 
 type asset struct {
@@ -85,15 +92,20 @@ func localMock(u *url.URL) bool {
 // requires HTTPS for the API, checksums, APK, and every redirect hop.
 func (u updater) validateURL(target *url.URL) error {
 	base, _ := url.Parse(u.baseURL)
+	web, _ := url.Parse(u.webURL)
 	if target == nil || target.Hostname() == "" || target.User != nil ||
-		(target.Scheme != "https" && !(localMock(base) && localMock(target))) {
+		(target.Scheme != "https" && !(localMock(target) && (localMock(base) || localMock(web)))) {
 		return errors.New("更新地址必须使用 HTTPS")
 	}
 	return nil
 }
 
 func (u updater) get(ctx context.Context, address string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	return u.request(ctx, http.MethodGet, address, false)
+}
+
+func (u updater) request(ctx context.Context, method, address string, stopAtTag bool) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, address, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -108,6 +120,9 @@ func (u updater) get(ctx context.Context, address string) (*http.Response, error
 		}
 		if err := u.validateURL(next.URL); err != nil {
 			return err
+		}
+		if stopAtTag && strings.Contains(next.URL.Path, "/releases/tag/") {
+			return http.ErrUseLastResponse
 		}
 		if u.client.CheckRedirect != nil {
 			return u.client.CheckRedirect(next, via)
@@ -137,7 +152,17 @@ func apkPriority(name string) int {
 }
 
 func (u updater) latest(ctx context.Context, installed string) (*release, error) {
+	if u.baseURL == "" && u.webURL != "" {
+		return u.latestWeb(ctx, installed)
+	}
 	res, err := u.get(ctx, strings.TrimSuffix(u.baseURL, "/")+"/releases/latest")
+	if u.webURL != "" && ((err != nil && ctx.Err() == nil) ||
+		(res != nil && (res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500))) {
+		if res != nil && res.Body != nil {
+			res.Body.Close()
+		}
+		return u.latestWeb(ctx, installed)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -167,34 +192,179 @@ func (u updater) latest(ctx context.Context, installed string) (*release, error)
 			r.apk = a
 		}
 	}
+	if err := u.validateAssets(&r); err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (u updater) latestWeb(ctx context.Context, installed string) (*release, error) {
+	webBase := strings.TrimSuffix(u.webURL, "/")
+	tag, err := u.latestTag(ctx, webBase+"/releases/latest")
+	if err != nil || !newer(tag, installed) {
+		return nil, err
+	}
+	r := &release{Tag: tag}
+	dlBase := webBase + "/releases/download/" + url.PathEscape(tag)
+	if err := u.webAssets(ctx, dlBase, r); err != nil {
+		return nil, err
+	}
+	if err := u.validateAssets(r); err != nil {
+		return nil, err
+	}
+	u.loadNotes(ctx, webBase+"/releases.atom", r)
+	return r, nil
+}
+
+// Stop at the tag redirect so an up-to-date client never loads the release page.
+func (u updater) latestTag(ctx context.Context, address string) (string, error) {
+	res, err := u.request(ctx, http.MethodGet, address, true)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		return "", nil
+	}
+	if res.StatusCode >= 400 {
+		return "", fmt.Errorf("GitHub · %s", res.Status)
+	}
+	target := res.Request.URL
+	if res.StatusCode >= 300 && res.Header.Get("Location") != "" {
+		target, err = res.Location()
+		if err != nil {
+			return "", err
+		}
+		if err := u.validateURL(target); err != nil {
+			return "", err
+		}
+	}
+	_, rawTag, ok := strings.Cut(target.EscapedPath(), "/releases/tag/")
+	if !ok {
+		return "", nil
+	}
+	tag, err := url.PathUnescape(strings.TrimRight(rawTag, "/"))
+	if err != nil || strings.Contains(tag, "/") || !semver.IsValid(versionTag(tag)) {
+		return "", errors.New("发布版本号无效")
+	}
+	return tag, nil
+}
+
+func (u updater) webAssets(ctx context.Context, dlBase string, r *release) error {
+	sumsURL := dlBase + "/SHA256SUMS"
+	res, err := u.get(ctx, sumsURL)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusOK:
+		data, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+		if err != nil {
+			return err
+		}
+		r.sums = asset{Name: "SHA256SUMS", URL: sumsURL}
+		best := 0
+		for line := range strings.SplitSeq(string(data), "\n") {
+			name, _ := checksumLine(line)
+			if priority := apkPriority(name); priority > best {
+				best = priority
+				r.apk = asset{Name: name, URL: dlBase + "/" + url.PathEscape(name)}
+			}
+		}
+	case http.StatusNotFound:
+		name := "satsuyaku-" + r.Tag + "-android-arm64.apk"
+		apkURL := dlBase + "/" + url.PathEscape(name)
+		probe, err := u.request(ctx, http.MethodHead, apkURL, false)
+		if err != nil {
+			return err
+		}
+		defer probe.Body.Close()
+		if probe.StatusCode == http.StatusOK {
+			r.apk = asset{Name: name, URL: apkURL, Size: max(0, probe.ContentLength)}
+		} else if probe.StatusCode != http.StatusNotFound {
+			return fmt.Errorf("APK · %s", probe.Status)
+		}
+	default:
+		return fmt.Errorf("SHA256SUMS · %s", res.Status)
+	}
+	return nil
+}
+
+var noteBreaks = strings.NewReplacer("<li>", "- ", "</li>", "\n", "</p>", "\n",
+	"</h1>", "\n", "</h2>", "\n", "</h3>", "\n",
+	"<br>", "\n", "<br/>", "\n", "<br />", "\n")
+var noteTags = regexp.MustCompile(`<[^>]*>`)
+
+// Feed metadata is optional and must never prevent installation.
+func (u updater) loadNotes(ctx context.Context, address string, r *release) {
+	res, err := u.get(ctx, address)
+	if err != nil {
+		return
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return
+	}
+	var feed struct {
+		Entries []struct {
+			Title   string `xml:"title"`
+			Updated string `xml:"updated"`
+			Link    struct {
+				Href string `xml:"href,attr"`
+			} `xml:"link"`
+			Content string `xml:"content"`
+		} `xml:"entry"`
+	}
+	if err := xml.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&feed); err != nil {
+		return
+	}
+	for _, entry := range feed.Entries {
+		if strings.HasSuffix(entry.Link.Href, "/releases/tag/"+r.Tag) || strings.TrimSpace(entry.Title) == r.Tag {
+			r.Published, _ = time.Parse(time.RFC3339, entry.Updated)
+			r.Body = html.UnescapeString(noteTags.ReplaceAllString(noteBreaks.Replace(entry.Content), ""))
+			return
+		}
+	}
+}
+
+func (u updater) validateAssets(r *release) error {
 	if r.apk.URL == "" {
-		return nil, errors.New("新版本未提供适用的 arm64 或通用 APK")
+		return errors.New("新版本未提供适用的 arm64 或通用 APK")
 	}
 	if r.apk.Size > maxAPKBytes {
-		return nil, errAPKSize
+		return errAPKSize
 	}
 	for _, file := range []asset{r.apk, r.sums} {
 		if file.Name != "" {
 			target, err := url.Parse(file.URL)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if err = u.validateURL(target); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
-	return &r, nil
+	return nil
+}
+
+func checksumLine(line string) (name, hash string) {
+	f := strings.Fields(line)
+	if len(f) != 2 || len(f[0]) != 2*sha256.Size {
+		return "", ""
+	}
+	name = strings.TrimPrefix(strings.TrimPrefix(f[1], "*"), "./")
+	if _, err := hex.DecodeString(f[0]); err != nil || strings.ContainsAny(name, "/\\") {
+		return "", ""
+	}
+	return name, strings.ToLower(f[0])
 }
 
 func checksum(data []byte, name string) (string, error) {
 	for line := range strings.SplitSeq(string(data), "\n") {
-		f := strings.Fields(line)
-		if len(f) != 2 || strings.TrimPrefix(strings.TrimPrefix(f[1], "*"), "./") != name {
-			continue
-		}
-		if b, err := hex.DecodeString(f[0]); err == nil && len(b) == sha256.Size {
-			return strings.ToLower(f[0]), nil
+		if file, hash := checksumLine(line); file == name && hash != "" {
+			return hash, nil
 		}
 	}
 	return "", errors.New("SHA256SUMS 缺少有效的安装包校验值")

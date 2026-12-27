@@ -16,7 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var Version = "0.3.0"
+var Version = "0.3.1"
 
 const defaultURL = "https://satsuyaku.shenshou.site"
 const mobileOS = runtime.GOOS == "android" || runtime.GOOS == "ios"

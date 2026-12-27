@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,7 +42,7 @@ func TestReleaseAndDownload(t *testing.T) {
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
-	u := updater{srv.URL, srv.Client()}
+	u := updater{baseURL: srv.URL, client: srv.Client()}
 	mux.HandleFunc("GET /releases/latest", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
 			t.Error("sent an instance credential to GitHub")
@@ -100,6 +101,117 @@ func TestReleaseAndDownload(t *testing.T) {
 	}
 }
 
+func TestWebFallbackOnAPI403(t *testing.T) {
+	const name = "satsuyaku-v0.3.1-android-arm64.apk"
+	const dl = "/releases/download/v0.3.1/"
+	const payload = "original APK"
+	var api, latest, metadata, listing atomic.Int32
+	var tampered, empty atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/releases/latest", func(w http.ResponseWriter, req *http.Request) {
+		api.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	})
+	mux.HandleFunc("GET /releases/latest", func(w http.ResponseWriter, req *http.Request) {
+		latest.Add(1)
+		if req.UserAgent() != "satsuyaku/"+Version {
+			t.Error(req.UserAgent())
+		}
+		if empty.Load() {
+			http.Redirect(w, req, "/releases", http.StatusFound)
+			return
+		}
+		http.Redirect(w, req, "/releases/tag/v0.3.1", http.StatusFound)
+	})
+	mux.HandleFunc("GET /releases", func(w http.ResponseWriter, req *http.Request) {
+		listing.Add(1)
+	})
+	mux.HandleFunc("GET "+dl+"SHA256SUMS", func(w http.ResponseWriter, req *http.Request) {
+		metadata.Add(1)
+		sum := sha256.Sum256([]byte(payload))
+		fmt.Fprintf(w, "%x  satsuyaku-x86_64.apk\n%x  satsuyaku-universal.apk\n", sum, sum)
+		fmt.Fprintf(w, "%s  satsuyaku-bad-arm64.apk\n%x *./%s\n", strings.Repeat("z", 64), sum, name)
+	})
+	mux.HandleFunc("GET /releases.atom", func(w http.ResponseWriter, req *http.Request) {
+		metadata.Add(1)
+		fmt.Fprint(w, `<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+			<link href="https://github.com/shinnjyuu/satsuyaku/releases/tag/v0.3.1"/>
+			<updated>2026-12-27T13:00:00Z</updated>
+			<content type="html"><![CDATA[<ul><li>修复 GitHub <code>403</code> 限流 &amp; 支持回退</li></ul>]]></content>
+		</entry></feed>`)
+	})
+	mux.HandleFunc("GET "+dl+name, func(w http.ResponseWriter, req *http.Request) {
+		if tampered.Load() {
+			fmt.Fprint(w, "modified APK")
+			return
+		}
+		fmt.Fprint(w, payload)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) {
+		t.Errorf("unexpected request, including tag HTML: %s", req.URL)
+		http.NotFound(w, req)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	u := updater{baseURL: srv.URL + "/api/", webURL: srv.URL + "/", client: srv.Client()}
+	ctx := t.Context()
+	r, err := u.latest(ctx, "0.2.1")
+	if err != nil || r == nil || r.Tag != "v0.3.1" || r.apk.Name != name || r.Published.Year() != 2026 ||
+		!slices.Equal(r.notes(), []string{"修复 GitHub 403 限流 & 支持回退"}) {
+		t.Fatal(r, err)
+	}
+	dest := filepath.Join(t.TempDir(), "update.apk")
+	progress := func(int64, int64) {}
+	if err := u.download(ctx, r, dest, progress); err != nil {
+		t.Fatal(err)
+	}
+	tampered.Store(true)
+	if err := u.download(ctx, r, dest, progress); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+		t.Fatal("expected checksum failure", err)
+	}
+	if data, err := os.ReadFile(dest); err != nil || string(data) != payload {
+		t.Fatal("verified APK replaced", err)
+	}
+	before := metadata.Load()
+	if r, err := u.latest(ctx, "0.3.1"); err != nil || r != nil || listing.Load() != 0 {
+		t.Fatal(r, err)
+	}
+	empty.Store(true)
+	if r, err := u.latest(ctx, "0.2.1"); err != nil || r != nil {
+		t.Fatal(r, err)
+	}
+	if api.Load() != 3 || latest.Load() != 3 || listing.Load() != 1 || metadata.Load() != before {
+		t.Fatal("unexpected requests", api.Load(), latest.Load(), listing.Load(), metadata.Load())
+	}
+}
+
+func TestWebFallbackWithoutChecksums(t *testing.T) {
+	const name = "satsuyaku-v0.3.1-android-arm64.apk"
+	for _, size := range []int64{123, maxAPKBytes + 1} {
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/releases/latest", func(w http.ResponseWriter, req *http.Request) {
+			w.WriteHeader(http.StatusTooManyRequests)
+		})
+		mux.HandleFunc("GET /releases/latest", func(w http.ResponseWriter, req *http.Request) {
+			http.Redirect(w, req, "/releases/tag/v0.3.1", http.StatusFound)
+		})
+		mux.HandleFunc("HEAD /releases/download/v0.3.1/"+name, func(w http.ResponseWriter, req *http.Request) {
+			w.Header().Set("Content-Length", fmt.Sprint(size))
+		})
+		srv := httptest.NewServer(mux)
+		u := updater{baseURL: srv.URL + "/api", webURL: srv.URL, client: srv.Client()}
+		r, err := u.latest(t.Context(), "0.3.0")
+		srv.Close()
+		if size > maxAPKBytes {
+			if !errors.Is(err, errAPKSize) {
+				t.Fatal(err)
+			}
+		} else if err != nil || r == nil || r.apk.Name != name || r.apk.Size != size || r.sums.Name != "" {
+			t.Fatal(r, err)
+		}
+	}
+}
+
 func TestCheckUpdate(t *testing.T) {
 	for _, code := range []int{404, 200} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +226,7 @@ func TestCheckUpdate(t *testing.T) {
 			json.NewEncoder(w).Encode(release{Tag: "v2.0.0", Published: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC), Body: "- 修复", Assets: []asset{{Name: "satsuyaku-universal.apk", URL: "https://example.com/a"}, {Name: "satsuyaku-armeabi-v7a.apk", URL: "https://example.com/b"}}})
 		}))
 		a := newApp(config{Server: srv.URL, Token: "token"})
-		a.updates = updater{srv.URL, srv.Client()}
+		a.updates = updater{baseURL: srv.URL, client: srv.Client()}
 		d := mount(t, a)
 		d.wait()
 		d.tap("设置")
@@ -150,7 +262,7 @@ func TestUpdateTransportAndSize(t *testing.T) {
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
-	u := updater{srv.URL, srv.Client()}
+	u := updater{baseURL: srv.URL, client: srv.Client()}
 	mux.HandleFunc("/redirect", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://insecure.invalid/app.apk", 302)
 	})
@@ -165,6 +277,9 @@ func TestUpdateTransportAndSize(t *testing.T) {
 	}
 	if _, err := githubUpdater().get(t.Context(), srv.URL); err == nil {
 		t.Error("production accepted HTTP")
+	}
+	if got := githubUpdater(); got.baseURL != "" || got.webURL != "https://github.com/"+repo {
+		t.Fatalf("githubUpdater should use non-rate-limited webURL directly, got %+v", got)
 	}
 	dir := t.TempDir()
 	for _, size := range []int64{0, maxAPKBytes + 1} {
