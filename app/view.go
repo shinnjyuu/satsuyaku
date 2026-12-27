@@ -125,7 +125,7 @@ func (a *app) loginView() {
 					}
 				})
 				ui.Column().Style(s.Padding(8, 0), s.Gap(6)).Children(func() {
-					for _, v := range []string{"SATSUYAKU", "撮る × 訳す", "SELF-HOSTED", "v" + Version} {
+					for _, v := range []string{"SATSUYAKU", "撮る × 訳す", "v" + Version} {
 						meta(v, 11, muted)
 					}
 				})
@@ -156,8 +156,6 @@ func (a *app) loginView() {
 					return "连接"
 				}).Style(s.TextColor(black), s.FontSize(15), s.FontWeight(s.Medium))
 			})
-			spacer(16)
-			meta("无公开注册 · 账号由实例管理员在控制台创建", 10.5, s.Hex("#5a5a5a")).Style(s.TextAlign(s.Center), s.Width(s.Fill))
 			spacer(56)
 		})
 	})
@@ -184,7 +182,7 @@ func (a *app) languages() {
 	card().Key("lsheet").Role(ui.RoleDialog).Label("翻译为").OnClick(func() {}).Children(func() {
 		button("lc-close", "关闭", closeSheet, s.Height(32), s.Width(s.Fill)).Children(handle)
 		text("翻译为", 18, ink).Style(s.FontWeight(s.Semibold))
-		text("无需选择源语言，模型会自动识别", 12.5, muted).Style(s.Padding(4, 0, 10, 0))
+		spacer(16)
 		options := [][2]string{{"简体中文", "ZH"}, {"繁體中文", "TW"}, {"English", "EN"}, {"한국어", "KO"}}
 		preset := false
 		for _, v := range options {

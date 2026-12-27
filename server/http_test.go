@@ -27,7 +27,7 @@ func setup(t *testing.T) *fixture {
 	t.Cleanup(upstream.Close)
 	cfg := Config{
 		AdminUser: "operator", AdminPass: "test-password", JWTSecret: []byte("test-secret"),
-		Version: "0.1.0", DeepSeekBaseURL: upstream.URL,
+		Version: "0.2.0", DeepSeekBaseURL: upstream.URL,
 	}
 	store := NewInMemoryStore()
 	server := httptest.NewServer(newHandler(cfg, store))
@@ -130,7 +130,7 @@ func TestAdminAndProbe(t *testing.T) {
 	}
 	f.call("GET", "auth/me", token, nil, 401)
 	info := f.call("GET", "admin/overview", token, nil, 200)
-	if info["version"] != "0.1.0" || info["images_stored_bytes"] != 0.0 || len(info["users"].([]any)) != 0 {
+	if info["version"] != "0.2.0" || info["images_stored_bytes"] != 0.0 || len(info["users"].([]any)) != 0 {
 		t.Fatal(info)
 	}
 	probe := f.call("POST", "admin/deepseek-test", token, nil, 400)
@@ -247,7 +247,7 @@ func TestAccountLifecycle(t *testing.T) {
 
 func TestHealthCORSAndSPA(t *testing.T) {
 	f := setup(t)
-	if got := f.call("GET", "health", "", nil, 200); got["ok"] != true || got["version"] != "0.1.0" {
+	if got := f.call("GET", "health", "", nil, 200); got["ok"] != true || got["version"] != "0.2.0" {
 		t.Fatal(got)
 	}
 	f.call("GET", "not-found", "", nil, 404)
@@ -262,14 +262,16 @@ func TestHealthCORSAndSPA(t *testing.T) {
 		!strings.Contains(resp.Header.Get("Access-Control-Allow-Methods"), "DELETE") {
 		t.Fatal(resp.Header)
 	}
-	for _, path := range []string{"/", "/console/nested", "/index.html"} {
+	for _, path := range []string{"/", "/console", "/console/nested", "/index.html"} {
 		res, err := f.server.Client().Get(f.server.URL + path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		body, err := io.ReadAll(res.Body)
 		res.Body.Close()
-		if err != nil || res.StatusCode != 200 || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/html") || !strings.Contains(string(body), "撮訳") {
+		html := string(body)
+		if err != nil || res.StatusCode != 200 || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/html") ||
+			!strings.Contains(html, "撮訳") || !strings.Contains(html, `<div id="console"></div>`) || !strings.Contains(html, "/assets/") {
 			t.Fatalf("SPA %s: %s", path, body)
 		}
 	}
@@ -286,7 +288,7 @@ func TestConfiguration(t *testing.T) {
 	t.Setenv("ADMIN_USER", "operator")
 	t.Setenv("ADMIN_PASS", "secret")
 	cfg, err := loadConfig()
-	if err != nil || cfg.ListenAddr != ":8080" || cfg.Version != "0.1.0" || len(cfg.JWTSecret) != 32 || cfg.DeepSeekBaseURL != "https://api.deepseek.com" {
+	if err != nil || cfg.ListenAddr != ":8080" || cfg.Version != "0.2.0" || len(cfg.JWTSecret) != 32 || cfg.DeepSeekBaseURL != "https://api.deepseek.com" {
 		t.Fatal("defaults", err)
 	}
 	t.Setenv("PORT", "8081")

@@ -84,7 +84,7 @@ export function Users({ api, users, refresh }: Props) {
   return <section className="c-sec">
     <div className="c-sh">
       <div className="t"><span className="n">02</span>
-        <div><h3>用户</h3><p>不开放注册，仅管理员可创建账号 · 密码以 bcrypt 存储</p></div>
+        <h3>用户</h3>
       </div>
       <button className="cbtn" disabled={pending} onClick={() => toggle('new')}>
         <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>

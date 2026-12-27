@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,20 +142,32 @@ func TestClientFlow(t *testing.T) {
 	d.tap("变焦")
 	d.tap("快门")
 	d.wait()
-	d.shows("重拍", "用手指圈出要翻译的文字")
+	d.shows("重拍", "单指圈选 · 双指缩放移动")
 	d.FingerDown(ui.Point{X: 160, Y: 183})
 	d.FingerMove(ui.Point{X: 230, Y: 195})
 	d.FingerMove(ui.Point{X: 230, Y: 440})
 	d.FingerMove(ui.Point{X: 155, Y: 430})
 	d.FingerUp(ui.Point{X: 160, Y: 183})
-	if len(a.lines) != 1 || len(a.lines[0]) < 4 {
+	if len(a.lines) != 1 || len(a.lines[0].points) < 4 {
 		t.Fatalf("stroke %#v", a.lines)
 	}
 	d.shot("frozen")
 	d.tap("譯")
-	d.shows("COMPOSITE …")
+	d.shows("譯")
+	checkTranslationUI := func() {
+		t.Helper()
+		for _, label := range d.Texts() {
+			for _, debug := range []string{"COMPOSITE", "deepseek-flash", "/api/translate", "已上传合成图", "服务端不落盘"} {
+				if strings.Contains(label, debug) {
+					t.Fatalf("unexpected translation detail %q", label)
+				}
+			}
+		}
+	}
+	checkTranslationUI()
 	d.shot("loading")
 	d.wait()
+	checkTranslationUI()
 	d.shot("result")
 	d.shows(record.Translated, record.Source, "0.9 s", "继续圈选", "拍下一张")
 	d.tap("复制")
@@ -170,11 +183,11 @@ func TestClientFlow(t *testing.T) {
 		t.Fatal("mouse drag", a.lines)
 	}
 	d.tap("撤销")
-	d.shows("用手指圈出要翻译的文字")
+	d.shows("单指圈选 · 双指缩放移动")
 	d.tap("重拍")
 	d.tap("历史")
 	d.wait()
-	d.shows("TODAY · 今天", record.Translated, "1 条 · 仅保存文本，不存图片")
+	d.shows("TODAY · 今天", record.Translated, "共 1 条")
 	d.tap(record.Translated)
 	d.tap("删除")
 	d.shows("确认删除")
@@ -193,7 +206,7 @@ func TestClientFlow(t *testing.T) {
 		t.Fatal(saved)
 	}
 	d.tap("设置")
-	d.shows("Apache-2.0 · 服务端不保存任何图片")
+	d.shows("Apache-2.0")
 	d.shot("settings")
 	d.tap("目标语言")
 	d.typeIn("其他语言", "Français")
@@ -272,7 +285,7 @@ func TestRecoveryAndRevocation(t *testing.T) {
 	mark()
 	mark()
 	d.tap("清空")
-	d.shows("用手指圈出要翻译的文字")
+	d.shows("单指圈选 · 双指缩放移动")
 	mark()
 	d.tap("譯")
 	d.wait()
@@ -349,5 +362,174 @@ func TestCameraUnavailable(t *testing.T) {
 	}
 	if err := d.Click("重试"); err != nil || !retried {
 		t.Fatal(err)
+	}
+}
+
+func frozenDriver(t *testing.T) (*app, *driver) {
+	a := newApp(config{})
+	a.photo = sample()
+	a.page.Set(frozen)
+	return a, mount(t, a)
+}
+
+func TestFrozenGestures(t *testing.T) {
+	a, d := frozenDriver(t)
+	tt := d.Tester
+	d.shows("单指圈选 · 双指缩放移动")
+	tt.Touch(1, ui.TouchBegan, ui.Point{X: 140, Y: 422})
+	tt.Touch(1, ui.TouchMoved, ui.Point{X: 145, Y: 422})
+	if len(a.lines) != 1 {
+		t.Fatal("missing tentative stroke")
+	}
+	tt.Touch(2, ui.TouchBegan, ui.Point{X: 245, Y: 422})
+	if len(a.lines) != 0 || a.count.Peek() != 0 {
+		t.Fatal("lead stroke retained")
+	}
+	tt.Touch(1, ui.TouchMoved, ui.Point{X: 45, Y: 422})
+	tt.Touch(2, ui.TouchMoved, ui.Point{X: 345, Y: 422})
+	tt.Touch(1, ui.TouchMoved, ui.Point{X: 65, Y: 452})
+	tt.Touch(2, ui.TouchMoved, ui.Point{X: 365, Y: 452})
+	tt.Touch(1, ui.TouchEnded, ui.Point{X: 65, Y: 452})
+	tt.Touch(2, ui.TouchMoved, ui.Point{X: 210, Y: 350})
+	tt.Touch(2, ui.TouchEnded, ui.Point{X: 210, Y: 350})
+	v := a.viewport.Peek()
+	near := func(a, b float32) bool { return a-b < .001 && b-a < .001 }
+	if !near(v.scale, 3) || !near(v.panX, 20) || !near(v.panY, 30) || len(a.lines) != 0 {
+		t.Fatalf("view %+v ink %v", v, a.lines)
+	}
+	d.shows("3.0× · 复位")
+	if _, ok := tt.Find("复位"); !ok {
+		t.Fatal("reset missing")
+	}
+	tt.Touch(1, ui.TouchBegan, ui.Point{X: 215, Y: 452})
+	for _, p := range []ui.Point{{X: 245, Y: 482}, {X: 215, Y: 512}, {X: 185, Y: 482}} {
+		tt.Touch(1, ui.TouchMoved, p)
+	}
+	tt.Touch(1, ui.TouchEnded, ui.Point{X: 215, Y: 452})
+	if len(a.lines) != 1 {
+		t.Fatal(a.lines)
+	}
+	l := a.lines[0]
+	if !near(l.zoom, 3) || len(l.points) != 5 || !near(l.points[0].X, .5) || !near(l.points[0].Y, .5) || !near(l.points[1].X, .5+30.0/1170) {
+		t.Fatal(l)
+	}
+	a.page.Set(result)
+	tt.Frame()
+	d.tap("继续圈选")
+	if a.viewport.Peek() != v || len(a.lines) != 0 {
+		t.Fatal("lost viewport on continue")
+	}
+	d.tap("复位")
+	if a.viewport.Peek() != (photoView{scale: 1}) {
+		t.Fatal(a.viewport.Peek())
+	}
+	d.shows("单指圈选 · 双指缩放移动")
+	// Travel, not displacement, decides whether to keep an intentional mark.
+	p := ui.Point{X: 150, Y: 410}
+	tt.Touch(1, ui.TouchBegan, p)
+	tt.Touch(1, ui.TouchMoved, ui.Point{X: 164, Y: 410})
+	tt.Touch(1, ui.TouchMoved, p)
+	tt.Touch(2, ui.TouchBegan, ui.Point{X: 250, Y: 410})
+	tt.Touch(2, ui.TouchCanceled, p)
+	tt.Touch(1, ui.TouchEnded, p)
+	if len(a.lines) != 1 || len(a.lines[0].points) != 3 {
+		t.Fatal(a.lines)
+	}
+	// Raw two-finger horizontal pan at 1x limit must not ratchet zoom.
+	d.tap("清空")
+	tt.Touch(1, ui.TouchBegan, ui.Point{X: 100, Y: 422})
+	tt.Touch(2, ui.TouchBegan, ui.Point{X: 200, Y: 422})
+	tt.Touch(1, ui.TouchMoved, ui.Point{X: 120, Y: 422})
+	tt.Touch(2, ui.TouchMoved, ui.Point{X: 220, Y: 422})
+	tt.Touch(1, ui.TouchEnded, ui.Point{X: 120, Y: 422})
+	tt.Touch(2, ui.TouchEnded, ui.Point{X: 220, Y: 422})
+	if got := a.viewport.Peek(); got.scale != 1 || got.panX != 0 {
+		t.Fatalf("raw 1x two-finger pan drifted zoom: %+v", got)
+	}
+}
+
+func TestFrozenPointerAndPinch(t *testing.T) {
+	a, d := frozenDriver(t)
+	p := ui.Point{X: 195, Y: 422}
+	d.FingerDown(p)
+	d.FingerMove(ui.Point{X: 200, Y: 422})
+	d.FingerCancel()
+	d.Pinch(p, 2)
+	d.Pinch(ui.Point{X: 215, Y: 422}, 1.5)
+	if v := a.viewport.Peek(); v.scale != 3 || v.panX != 20 || len(a.lines) != 0 {
+		t.Fatal(v, a.lines)
+	}
+	d.tap("复位")
+	d.FingerDown(p)
+	d.FingerMove(ui.Point{X: 230, Y: 422})
+	d.FingerCancel()
+	d.Pinch(p, 2)
+	if len(a.lines) != 1 || len(a.lines[0].points) != 2 || a.lines[0].points[1].X <= .5 {
+		t.Fatal("pinch changed deliberate stroke", a.lines)
+	}
+	// Android SurfaceWindow emits one PointerZoom per finger during ACTION_MOVE.
+	// Verify two-finger horizontal pans at 1x and 5x bounds do not ratchet zoom,
+	// and lifting/re-clutching fingers far away does not teleport pan.
+	d.tap("复位")
+	d.tap("撤销")
+	d.Pinch(ui.Point{X: 150, Y: 422}, 1) // no-op ignored by engine
+	d.Pinch(ui.Point{X: 160, Y: 422}, 0.8)
+	d.Pinch(ui.Point{X: 170, Y: 422}, 1.25)
+	if v := a.viewport.Peek(); v.scale != 1 || v.panX != 0 {
+		t.Fatalf("1x split-finger pan drifted zoom: %+v", v)
+	}
+	d.Pinch(p, 5)
+	vStart := a.viewport.Peek()
+	for i := range 3 {
+		x0 := p.X - float32(20*i)
+		d.Pinch(ui.Point{X: x0 - 10, Y: 422}, 1.2)
+		d.Pinch(ui.Point{X: x0 - 20, Y: 422}, 1.0/1.2)
+	}
+	v5 := a.viewport.Peek()
+	if v5.scale < 4.999 || v5.panX-vStart.panX > -59.9 || v5.panX-vStart.panX < -60.1 {
+		t.Fatalf("5x split-finger pan drifted: start=%+v end=%+v", vStart, v5)
+	}
+	// Re-clutching second finger >64 DIPs away without PointerPress re-anchors cleanly.
+	d.Pinch(ui.Point{X: 320, Y: 620}, 1.01)
+	if next := a.viewport.Peek(); next.panX-v5.panX > 5 || v5.panX-next.panX > 5 {
+		t.Fatalf("re-clutch jumped viewport from %+v to %+v", v5, next)
+	}
+	// Immediate direction reversal after paired over-pinch past 5x must respond without dead zone.
+	d.Pinch(p, 1.4)
+	d.Pinch(p, 1.4)
+	d.Pinch(p, 0.8)
+	if rev := a.viewport.Peek(); rev.scale > 4.01 || rev.scale < 3.99 {
+		t.Fatalf("zoom reversal lagged after over-pinch: %+v", rev)
+	}
+	d.tap("复位")
+	d.Wheel(ui.Point{X: 150, Y: 422}, 0, -120, true, 0)
+	v := a.viewport.Peek()
+	if v.scale <= 1 || v.panX <= 0 {
+		t.Fatal(v)
+	}
+	for _, button := range []int{1, 2} {
+		d.PressButton(p, button, 1)
+		q := ui.Point{X: 205, Y: 422}
+		d.MoveTo(q)
+		d.ReleaseButton(q, button)
+		if next := a.viewport.Peek(); next.panX <= v.panX || len(a.lines) != 0 {
+			t.Fatal(button, next, a.lines)
+		}
+		v = a.viewport.Peek()
+	}
+	d.tap("重拍")
+	if a.viewport.Peek() != (photoView{scale: 1}) {
+		t.Fatal(a.viewport.Peek())
+	}
+	// Shutter capture mounts the flash and bottom gradient overlays; verify neither blocks pinch.
+	d.tap("快门")
+	d.wait()
+	if a.flash.IsZero() {
+		t.Fatal("expected shutter flash timestamp")
+	}
+	d.Pinch(ui.Point{X: 195, Y: 422}, 2)
+	d.Pinch(ui.Point{X: 140, Y: 680}, 1.5)
+	if got := a.viewport.Peek(); got.scale != 3 {
+		t.Fatalf("overlay blocked captured-photo pinch: %+v", got)
 	}
 }

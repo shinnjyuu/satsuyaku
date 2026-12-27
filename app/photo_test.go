@@ -17,11 +17,11 @@ import (
 func TestCompositeImage(t *testing.T) {
 	img := image.NewRGBA(image.Rect(20, 10, 2020, 1010))
 	draw.Draw(img, img.Bounds(), image.NewUniform(color.Gray{128}), image.Point{}, draw.Src)
-	c, err := compositeImage(img, []stroke{{{.1, .5}, {.5, .5}, {.9, .5}}}, 400)
-	if err != nil || c.thumb == nil {
+	c, err := compositeImage(img, []stroke{{points: []Point{{.1, .5}, {.5, .5}, {.9, .5}}}}, 400)
+	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := jpeg.Decode(bytes.NewReader(c.data))
+	out, err := jpeg.Decode(bytes.NewReader(c))
 	if err != nil || out.Bounds() != image.Rect(0, 0, 1600, 800) {
 		t.Fatal("wrong JPEG dimensions", err)
 	}
@@ -33,7 +33,11 @@ func TestCompositeImage(t *testing.T) {
 		t.Error("modified photo")
 	}
 	small, err := compositeImage(centerCrop(img), nil, 390)
-	if err != nil || small.width != 1000 || small.height != 500 {
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(small))
+	if err != nil || cfg.Width != 1000 || cfg.Height != 500 {
 		t.Error("crop or upscaling")
 	}
 	fit := fitRect(ui.Rect{X: 10, Y: 20, W: 400, H: 800}, img)
@@ -117,7 +121,7 @@ func TestTransparentPhoto(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		decoded, err := jpeg.Decode(bytes.NewReader(comp.data))
+		decoded, err := jpeg.Decode(bytes.NewReader(comp))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -147,5 +151,53 @@ func TestPhotoLimits(t *testing.T) {
 	img := image.NewGray(image.Rect(0, 0, 3, 2))
 	if fit := fitRect(ui.Rect{W: 391, H: 844}, img); fit != (ui.Rect{Y: 292, W: 391, H: 261}) {
 		t.Error(fit)
+	}
+}
+
+func TestPhotoViewBounds(t *testing.T) {
+	box := ui.Rect{X: 10, Y: 20, W: 400, H: 800}
+	base := ui.Rect{X: 10, Y: 320, W: 400, H: 200}
+	v := photoView{scale: 2, panX: 999, panY: 999}
+	if r := zoomedRect(box, base, v); r != (ui.Rect{X: 10, Y: 220, W: 800, H: 400}) {
+		t.Fatal(r)
+	}
+	v = v.transform(box, base, Point{100, 200}, Point{-5000, -5000}, 10)
+	if r := zoomedRect(box, base, v); v.scale != 5 || r != (ui.Rect{X: -1590, Y: -180, W: 2000, H: 1000}) {
+		t.Fatal(v, r)
+	}
+	v = v.transform(box, base, Point{}, Point{}, .1)
+	if v != (photoView{scale: 1}) || zoomedRect(box, base, v) != base {
+		t.Fatal(v)
+	}
+}
+
+func TestCompositeStrokeZoom(t *testing.T) {
+	// On a 1200px export of a 600px fit, 1x -> 10px, 3x -> 3.33px, 5x -> 2px black core.
+	img := image.NewRGBA(image.Rect(0, 0, 1200, 240))
+	draw.Draw(img, img.Bounds(), image.White, image.Point{}, draw.Src)
+	var lines []stroke
+	for i, z := range []float32{1, 3, 5} {
+		y := float32(40+i*80) / 240
+		lines = append(lines, stroke{points: []Point{{.1, y}, {.9, y}}, zoom: z})
+	}
+	data, err := compositeImage(img, lines, 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := jpeg.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	width := func(center int) int {
+		n := 0
+		for y := center - 12; y <= center+12; y++ {
+			if color.GrayModel.Convert(out.At(600, y)).(color.Gray).Y < 128 {
+				n++
+			}
+		}
+		return n
+	}
+	if !(width(40) > width(120) && width(120) > width(200) && width(200) >= 1) {
+		t.Fatal(width(40), width(120), width(200))
 	}
 }

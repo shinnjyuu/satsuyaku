@@ -3,11 +3,9 @@ import { createRoot } from 'react-dom/client'
 import { adminAPI, message, type Overview, type Session } from './api'
 import { DeepSeek } from './DeepSeek'
 import { Users } from './Users'
+import { Home, repository } from './Home'
 import './console.css'
-
-function Brand() {
-  return <div className="c-mark"><img className="bm" src="/logo-mark.svg" alt="" /><b lang="ja">撮訳</b><span>CONSOLE</span></div>
-}
+import './portal.css'
 
 function Login({ enter }: { enter: (session: Session) => void }) {
   const [error, setError] = useState('')
@@ -30,9 +28,7 @@ function Login({ enter }: { enter: (session: Session) => void }) {
 
   return <main className="c-login">
     <form className="box" onSubmit={login}>
-      <Brand />
       <h2>管理员登录</h2>
-      <p>凭据来自服务端环境变量 <code>ADMIN_USER</code> / <code>ADMIN_PASS</code></p>
       <div className="f">
         <label htmlFor="username">USERNAME</label>
         <input id="username" name="username" autoComplete="username" required />
@@ -68,10 +64,6 @@ function Console({ session, logout }: { session: Session, logout: () => void }) 
   }, [refresh])
 
   return <main className="c-wrap">
-    <header className="c-head">
-      <Brand />
-      <div className="c-user">{session.username}<button onClick={logout}>退出</button></div>
-    </header>
     {error && <div className="c-msg" role="alert">{error} <button className="cbtn" onClick={refresh}>重试</button></div>}
     {overview && <>
       <div className="c-stat">
@@ -79,16 +71,11 @@ function Console({ session, logout }: { session: Session, logout: () => void }) 
         <span>VERSION <b>v{overview.version}</b></span>
         <span>USERS <b>{overview.users_count}</b></span>
         <span>TRANSLATIONS <b>{overview.translations_count}</b></span>
-        <span>IMAGES STORED <b>{overview.images_stored_bytes} B</b></span>
       </div>
       <DeepSeek api={api} info={overview.deepseek} onSave={key => setOverview(prev =>
         prev && { ...prev, deepseek: { ...prev.deepseek, ...key } }
       )} />
       <Users api={api} users={overview.users} refresh={refresh} />
-      <footer className="c-foot">
-        <span>MYSQL · satsuyaku · settings / users / translations</span>
-        <a href="https://github.com/shinnjyuu/satsuyaku">github.com/shinnjyuu/satsuyaku</a>
-      </footer>
     </>}
   </main>
 }
@@ -100,11 +87,49 @@ function App() {
     sessionStorage.removeItem(sessionKey)
     setSession(null)
   }, [])
-  if (session) return <Console session={session} logout={logout} />
-  return <Login enter={value => {
-    sessionStorage.setItem(sessionKey, JSON.stringify(value))
-    setSession(value)
-  }} />
+  const [path, setPath] = useState(location.pathname)
+  const inConsole = path === '/console' || path.startsWith('/console/')
+  useEffect(() => {
+    const sync = () => setPath(location.pathname)
+    window.addEventListener('popstate', sync)
+    return () => window.removeEventListener('popstate', sync)
+  }, [])
+  useEffect(() => {
+    document.title = inConsole ? '撮訳 Satsuyaku — Console' : '撮訳 Satsuyaku'
+  }, [inConsole])
+
+  const navigate: React.MouseEventHandler<HTMLAnchorElement> = event => {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    const next = event.currentTarget.pathname
+    if (next !== path) {
+      history.pushState(null, '', next)
+      setPath(next)
+    }
+    window.scrollTo(0, 0)
+  }
+
+  return <>
+    <header className="top">
+      <nav aria-label="主导航">
+        <a className="c-mark" href="/" onClick={navigate}>
+          <img src="/logo-mark.svg" width="28" height="28" alt="" />
+          <b lang="ja">撮訳</b><span>SATSUYAKU</span>
+        </a>
+        <a href="/" onClick={navigate} aria-current={!inConsole ? 'page' : undefined}>主页</a>
+        <a href={repository} target="_blank" rel="noreferrer">GitHub</a>
+        {inConsole
+          ? (session && <div className="c-user"><span title={session.username}>{session.username}</span><button onClick={logout}>退出</button></div>)
+          : <a className="cbtn solid" href="/console" onClick={navigate}>{session ? '控制台' : '登录'}</a>}
+      </nav>
+    </header>
+    {!inConsole ? <Home /> : session
+      ? <Console session={session} logout={logout} />
+      : <Login enter={value => {
+          sessionStorage.setItem(sessionKey, JSON.stringify(value))
+          setSession(value)
+        }} />}
+  </>
 }
 
 createRoot(document.getElementById('console')!).render(<App />)

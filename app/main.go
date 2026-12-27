@@ -16,7 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var Version = "0.1.0"
+var Version = "0.2.0"
 
 const defaultURL = "https://satsuyaku.shenshou.site"
 const mobileOS = runtime.GOOS == "android" || runtime.GOOS == "ios"
@@ -104,10 +104,9 @@ type app struct {
 	hideToast                        func()
 	photo                            *photo
 	flash                            time.Time
+	viewport                         *ui.Signal[photoView]
 	lines                            []stroke
 	count                            *ui.Signal[int]
-	ticker                           *ui.Signal[string]
-	upload                           composite
 	answer                           translation
 	problem                          *apiError
 	updates                          updater
@@ -144,8 +143,8 @@ func newApp(cfg config) *app {
 		language:   ui.NewSignal(false),
 		busy:       ui.NewSignal(false),
 		zoom:       ui.NewSignal(false),
+		viewport:   ui.NewSignal(photoView{scale: 1}),
 		count:      ui.NewSignal(0),
-		ticker:     ui.NewSignal(""),
 		updates:    githubUpdater(),
 		update:     ui.NewSignal(updateState{}),
 		progress:   ui.NewSignal(transfer{}),

@@ -20,10 +20,9 @@ var logoMark = ui.MustParseSVG(logoSVG)
 
 func (a *app) panel(page screen) {
 	title := "设置"
-	sub := ui.NewSignal("实例 · 偏好 · 更新")
+	sub := ui.NewSignal("")
 	if page == history {
 		title = "记录"
-		sub.Set("正在加载…")
 	}
 	safe := a.c.SafeArea()
 	ui.Shortcut(0, ui.KeyEscape, a.retake)
@@ -31,8 +30,10 @@ func (a *app) panel(page screen) {
 		button("b-back", "返回", a.retake, s.Width(40), s.Height(40), s.X(-10)).Children(func() { icon("back", ink) })
 		spacer(14)
 		text(title, 32, ink).Style(s.FontWeight(s.Bold))
-		spacer(6)
-		ui.Text(sub).Style(mono(), s.FontSize(11), s.TextColor(muted))
+		if page == history {
+			spacer(6)
+			ui.Text(sub).Style(mono(), s.FontSize(11), s.TextColor(muted))
+		}
 		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 0, 40, 0)).Children(func() {
 				if page == history {
@@ -82,7 +83,7 @@ func (a *app) historyView(sub *ui.Signal[string]) {
 	})
 	ui.Effect(func() {
 		if status.Get() == "" {
-			sub.Set(fmt.Sprintf("%d 条 · 仅保存文本，不存图片", len(rows.Get())))
+			sub.Set(fmt.Sprintf("共 %d 条", len(rows.Get())))
 		}
 	})
 	ui.Dynamic(func() {
@@ -266,7 +267,7 @@ func (a *app) settingsView() {
 		ui.Column().Key("upd").Style(s.Width(s.Fill), s.Padding(18), s.Radius(20), s.BorderWidth(1), s.BorderColor(s.Hex("#dcdcdc")), s.Gap(9)).Children(func() {
 			ui.Row().Style(between).Children(func() {
 				text(r.Tag, 15, ink).Style(s.FontWeight(s.Semibold))
-				meta(r.Published.Format(time.DateOnly)+" · GitHub Releases", 10.5, muted)
+				meta(r.Published.Format(time.DateOnly), 10.5, muted)
 			})
 			for _, note := range r.notes() {
 				text("—  "+note, 13, gray).Style(s.Width(s.Fill), s.LineHeight(1.5))
@@ -300,5 +301,5 @@ func (a *app) settingsView() {
 	})
 	spacer(18)
 	meta("github.com/"+repo, 10, light)
-	meta("Apache-2.0 · 服务端不保存任何图片", 10, light)
+	meta("Apache-2.0", 10, light)
 }

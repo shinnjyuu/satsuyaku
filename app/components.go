@@ -86,15 +86,6 @@ func (a *app) sheet() {
 							button("b-copy", "复制", func() { a.copy(dst, "译文已复制") }, s.Width(38), s.Height(38), s.BorderWidth(1), s.BorderColor(rule)).Children(func() { icon("copy", ink) })
 						}
 					})
-					if a.upload.thumb != nil {
-						ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
-							ui.Image(a.upload.thumb).Fit(ui.Cover).Style(s.Width(26), s.Height(56), s.Radius(5), s.Overflow(s.Clip))
-							ui.Column().Style(s.Gap(4)).Children(func() {
-								meta("已上传合成图 "+a.upload.info(), 10, muted)
-								meta("原图与笔迹同图提交 · 服务端不落盘", 10, muted)
-							})
-						})
-					}
 				})
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.NoShrink(true)).Children(func() {

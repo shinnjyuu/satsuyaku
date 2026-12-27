@@ -17,12 +17,12 @@ import (
 )
 
 func (a *app) resetPhoto() {
+	a.viewport.Set(photoView{scale: 1})
 	a.photo = nil
 	a.lines = nil
 	a.count.Set(0)
 	a.answer = translation{}
 	a.problem = nil
-	a.upload = composite{}
 	a.flash = time.Time{}
 }
 
@@ -73,6 +73,7 @@ func (a *app) capture(cam *camera.Camera, album bool) {
 			if captured == nil {
 				return
 			}
+			a.resetPhoto()
 			a.photo = captured
 			if !album {
 				a.flash = a.c.Now()
@@ -95,17 +96,19 @@ func (a *app) cameraView(mode screen) {
 			ui.Shortcut(0, ui.KeyEscape, a.retake)
 			a.topBar(false)
 			a.bottomBar(false, nil, func() { a.translate(canvas) })
-			ui.Show(func() bool { return a.count.Get() == 0 }, func() {
-				ui.Row().Style(s.Position(s.Absolute), s.Top(func() float32 { return max(72, 118-a.c.SafeArea().Get().Top) }), s.Left(0), s.Right(0), center).Children(func() {
-					ui.Row().Style(glass, center, s.Height(32), s.Padding(0, 14), s.Gap(8)).Children(func() {
-						ui.Box().Style(s.Width(6), s.Height(6), s.Background(white), s.Radius(3))
-						text("用手指圈出要翻译的文字", 12.5, white)
+			ui.Row().PassThrough(true).Style(s.Position(s.Absolute), s.Top(func() float32 { return max(72, 118-a.c.SafeArea().Get().Top) }), s.Left(0), s.Right(0), center).Children(func() {
+				ui.Show(func() bool { return a.viewport.Get().scale > 1.02 }, func() {
+					button("b-reset-zoom", "复位", func() { a.viewport.Set(photoView{scale: 1}) }, glass, s.Height(32), s.Padding(0, 14)).Children(func() {
+						ui.Text(func() string { return fmt.Sprintf("%.1f× · 复位", a.viewport.Get().scale) }).Style(s.FontSize(12.5), s.TextColor(white))
 					})
+				})
+				ui.Show(func() bool { return a.viewport.Get().scale <= 1.02 && a.count.Get() == 0 }, func() {
+					text("单指圈选 · 双指缩放移动", 12.5, white).IgnoreInput(true).Style(glass, s.Padding(7, 14))
 				})
 			})
 			if !a.flash.IsZero() {
 				start := a.flash
-				ui.Box().Style(cover).Draw(func(p *ui.Painter, r ui.Rect) {
+				ui.Box().IgnoreInput(true).Style(cover).Draw(func(p *ui.Painter, r ui.Rect) {
 					f := float32(p.Now().Sub(start).Seconds() / .26)
 					if f < 1 {
 						p.Fill(r, s.RGBA(0, 0, 0, 1-f), 0)
@@ -197,11 +200,11 @@ func (a *app) preview(retry func()) {
 
 func (a *app) topBar(isLive bool) {
 	safe := a.c.SafeArea()
-	ui.Row().Style(between, s.Position(s.Absolute), s.Top(func() float32 { return max(12, 58-safe.Get().Top) }), s.Padding(0, 16)).Children(func() {
+	ui.Row().PassThrough(true).Style(between, s.Position(s.Absolute), s.Top(func() float32 { return max(12, 58-safe.Get().Top) }), s.Padding(0, 16)).Children(func() {
 		if isLive {
 			iconButton("b-history", "历史", "clock", 40, func() { a.page.Set(history) }).Disabled(a.busy)
 		} else {
-			ui.Box().Style(s.Width(40))
+			ui.Box().IgnoreInput(true).Style(s.Width(40))
 		}
 		ui.Row().Key("b-lang").Label("目标语言").Role(ui.RoleButton).OnClick(a.openLanguages).Disabled(a.busy).Style(glass, center, s.Height(36), s.MaxWidth(s.Percent(68)), s.Padding(0, 12), s.Gap(8)).Children(func() {
 			meta("AUTO →", 11, s.RGBA(255, 255, 255, .72))
@@ -211,19 +214,19 @@ func (a *app) topBar(isLive bool) {
 		if isLive {
 			iconButton("b-settings", "设置", "sliders", 40, func() { a.page.Set(settings) }).Disabled(a.busy)
 		} else {
-			ui.Box().Style(s.Width(40))
+			ui.Box().IgnoreInput(true).Style(s.Width(40))
 		}
 	})
 }
 
 func (a *app) bottomBar(isLive bool, cam *camera.Camera, goFn func()) {
 	safe := a.c.SafeArea()
-	ui.Box().Style(s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0), s.Height(190)).Draw(func(p *ui.Painter, r ui.Rect) {
+	ui.Box().IgnoreInput(true).Style(s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0), s.Height(190)).Draw(func(p *ui.Painter, r ui.Rect) {
 		p.FillGradient(r, ui.LinearGradient{From: s.Transparent, To: s.RGBA(0, 0, 0, .46), Angle: 180}, 0)
 	})
-	ui.Row().Style(s.Position(s.Absolute), s.Bottom(func() float32 { return max(14, 46-safe.Get().Bottom) }), s.Left(0), s.Right(0), s.Padding(0, 30), s.Align(s.End)).Children(func() {
+	ui.Row().PassThrough(true).Style(s.Position(s.Absolute), s.Bottom(func() float32 { return max(14, 46-safe.Get().Bottom) }), s.Left(0), s.Right(0), s.Padding(0, 30), s.Align(s.End)).Children(func() {
 		disabled := func() bool { return a.count.Get() == 0 }
-		ui.Row().Style(s.Grow(1), s.Width(0)).Children(func() {
+		ui.Row().PassThrough(true).Style(s.Grow(1), s.Width(0)).Children(func() {
 			if isLive {
 				iconButton("b-album", "相册", "album", 46, func() { a.capture(cam, true) }).Disabled(a.busy).Style(s.Radius(14))
 			} else {
@@ -240,7 +243,7 @@ func (a *app) bottomBar(isLive bool, cam *camera.Camera, goFn func()) {
 				text("譯", 26, black).Style(s.FontWeight(s.Bold), s.When(disabled, s.TextColor(white)))
 			})
 		}
-		ui.Row().Style(s.Grow(1), s.Width(0), s.Justify(s.End), s.Gap(8)).Children(func() {
+		ui.Row().PassThrough(true).Style(s.Grow(1), s.Width(0), s.Justify(s.End), s.Gap(8)).Children(func() {
 			if isLive {
 				button("b-zoom", "变焦", func() { a.zoom.Set(!a.zoom.Peek()) }, glass, s.Width(46), s.Height(46)).Disabled(a.busy).Children(func() {
 					ui.Text(func() string {
@@ -275,98 +278,257 @@ func fitRect(box ui.Rect, img image.Image) ui.Rect {
 func (a *app) annotated(active bool) ui.Element {
 	photo := a.photo
 	el := ui.Box().Key("ink").Style(cover)
-	ui.Effect(func() { a.count.Get(); el.Repaint() })
+	ui.Effect(func() { a.count.Get(); a.viewport.Get(); el.Repaint() })
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
-		r = fitRect(r, photo.img)
-		p.Image(photo.bitmap, r, ui.FillBox)
-		p.Clip(r, 0, func() {
-			xy := func(pt Point) (float32, float32) { return r.X + pt.X*r.W, r.Y + pt.Y*r.H }
-			for _, line := range a.lines {
-				if len(line) < 2 {
-					continue
+		v := a.viewport.Peek()
+		box := r
+		r = zoomedRect(box, fitRect(box, photo.img), v)
+		p.Clip(box, 0, func() {
+			p.Image(photo.bitmap, r, ui.FillBox)
+			p.Clip(r, 0, func() {
+				xy := func(pt Point) (float32, float32) { return r.X + pt.X*r.W, r.Y + pt.Y*r.H }
+				for _, line := range a.lines {
+					if len(line.points) < 2 {
+						continue
+					}
+					var path ui.Path
+					path.MoveTo(xy(line.points[0]))
+					line.curve(func(a, b Point) { x, y := xy(a); u, v := xy(b); path.QuadTo(x, y, u, v) }, func(pt Point) { path.LineTo(xy(pt)) })
+					ratio := v.scale / max(1, line.zoom)
+					p.StrokePath(&path, 10*ratio, s.RGBA(255, 255, 255, .92))
+					p.StrokePath(&path, 5*ratio, s.RGB(10, 10, 10))
 				}
-				var path ui.Path
-				path.MoveTo(xy(line[0]))
-				line.curve(func(a, b Point) { x, y := xy(a); u, v := xy(b); path.QuadTo(x, y, u, v) }, func(pt Point) { path.LineTo(xy(pt)) })
-				p.StrokePath(&path, 10, s.RGBA(255, 255, 255, .92))
-				p.StrokePath(&path, 5, s.RGB(10, 10, 10))
-			}
+			})
 		})
 	})
 	if !active {
 		return el
 	}
-	var line stroke
-	draw := func(phase ui.TouchPhase, x, y float32) {
+	bounds := func() (ui.Rect, ui.Rect) {
 		box := el.Bounds()
 		box.X, box.Y = 0, 0
-		fit := fitRect(box, photo.img)
-		if fit.W <= 0 || fit.H <= 0 {
+		return box, fitRect(box, photo.img)
+	}
+	transform := func(from, to Point, factor float32) {
+		box, base := bounds()
+		a.viewport.Set(a.viewport.Peek().transform(box, base, from, to, factor))
+	}
+
+	drawing := -1
+	finish := func(cancel bool) {
+		if drawing >= 0 && drawing == len(a.lines)-1 && (cancel || len(a.lines[drawing].points) < 2) {
+			a.trim(drawing)
+		}
+		drawing = -1
+	}
+	draw := func(phase ui.TouchPhase, p Point) {
+		if phase == ui.TouchCanceled {
+			finish(true)
 			return
 		}
-		q := Point{(x - fit.X) / fit.W, (y - fit.Y) / fit.H}
+		box, base := bounds()
+		v := a.viewport.Peek()
+		r := zoomedRect(box, base, v)
+		if r.W <= 0 || r.H <= 0 {
+			return
+		}
+		q := Point{(p.X - r.X) / r.W, (p.Y - r.Y) / r.H}
 		pt := Point{min(1, max(0, q.X)), min(1, max(0, q.Y))}
 		if phase == ui.TouchBegan {
 			if q != pt {
 				return
 			}
-			line = stroke{pt}
-			a.lines = append(a.lines, line)
-		} else if line != nil && len(a.lines) > 0 {
-			if pt != line[len(line)-1] {
-				line = append(line, pt)
-				a.lines[len(a.lines)-1] = line
+			drawing = len(a.lines)
+			a.lines = append(a.lines, stroke{points: []Point{pt}, zoom: v.scale})
+			a.count.Set(len(a.lines))
+		} else if drawing >= 0 && drawing < len(a.lines) {
+			line := &a.lines[drawing]
+			if pt != line.points[len(line.points)-1] {
+				line.points = append(line.points, pt)
 			}
-			if phase == ui.TouchCanceled || phase == ui.TouchEnded {
-				if phase == ui.TouchCanceled || len(line) < 2 {
-					a.trim(len(a.lines) - 1)
-				}
-				line = nil
+			if phase == ui.TouchEnded {
+				finish(false)
 			}
 		}
-		a.count.Set(len(a.lines))
 		el.Repaint()
 	}
-	// Native touch streams also synthesize pointer events. Tester.FingerDown
-	// sends only that pointer stream. Use whichever arrives first for a press.
-	var finger uint64
-	var touch, pointer bool
+
+	// Keep the first two live contacts paired even when a third finger lands.
+	contacts := make(map[uint64]Point)
+	var ids []uint64
+	var multiTouch bool
+	const tentativeTravel = 28 // DIPs before a lead finger becomes a deliberate stroke.
+	var travel float64
+	distance := func(a, b Point) float64 { return math.Hypot(float64(a.X-b.X), float64(a.Y-b.Y)) }
+	pair := func() (Point, float64) {
+		p, q := contacts[ids[0]], contacts[ids[1]]
+		return Point{(p.X + q.X) / 2, (p.Y + q.Y) / 2}, distance(p, q)
+	}
+	pointer := -1
+	var last, pinchMid Point
+	var pinching bool
+	var rawScale float32 = 1
+	var pinchAt time.Time
+	var beforeMove float64
+	var beforePoints int
+	resetZoomPair := func() {
+		rawScale = max(1, a.viewport.Peek().scale)
+	}
+	// Preserve a single alternating overshoot across split two-finger pan
+	// updates at 1x/5x, while clamping repeated same-direction overshoot so
+	// zoom reversals respond without lag.
+	stepZoom := func(from, to Point, factor float32) {
+		cur := max(1, a.viewport.Peek().scale)
+		if min(5, max(1, rawScale)) != cur {
+			rawScale = cur
+		}
+		if (rawScale > 5 && factor > 1) || (rawScale < 1 && factor < 1) {
+			rawScale = cur
+		} else {
+			rawScale *= factor
+		}
+		clamped := min(5, max(1, rawScale))
+		transform(from, to, clamped/cur)
+	}
 	el.OnTouch(func(t ui.Touch) {
-		if pointer {
+		p := Point{t.X, t.Y}
+		prev, known := contacts[t.ID]
+		if !known && t.Phase != ui.TouchBegan {
 			return
 		}
-		if t.Phase == ui.TouchBegan && !touch {
-			finger, touch = t.ID, true
-		}
-		if touch && finger == t.ID {
-			draw(t.Phase, t.X, t.Y)
-			if t.Phase == ui.TouchEnded || t.Phase == ui.TouchCanceled {
-				touch = false
+		switch t.Phase {
+		case ui.TouchBegan:
+			if known {
+				return
+			}
+			contacts[t.ID] = p
+			ids = append(ids, t.ID)
+			if len(ids) == 1 {
+				travel = 0
+				// A synthesized pointer press can precede the first raw touch.
+				if pointer != 0 {
+					draw(ui.TouchBegan, p)
+				}
+				pointer = -1
+			} else {
+				if len(ids) == 2 {
+					resetZoomPair()
+				}
+				if !multiTouch {
+					finish(travel < tentativeTravel)
+					multiTouch = true
+				}
+			}
+		case ui.TouchMoved:
+			if len(ids) >= 2 {
+				before, d := pair()
+				contacts[t.ID] = p
+				after, next := pair()
+				factor := float32(1)
+				if d > 4 && next > 4 {
+					factor = float32(next / d)
+				}
+				stepZoom(before, after, factor)
+			} else {
+				contacts[t.ID] = p
+				if !multiTouch {
+					travel += distance(prev, p)
+					draw(t.Phase, p)
+				}
+			}
+		case ui.TouchEnded, ui.TouchCanceled:
+			if !multiTouch {
+				draw(t.Phase, p)
+			}
+			delete(contacts, t.ID)
+			i := slices.Index(ids, t.ID)
+			ids = slices.Delete(ids, i, i+1)
+			if len(ids) >= 2 {
+				resetZoomPair()
+			}
+			if len(ids) == 0 {
+				multiTouch = false
 			}
 		}
 	}).OnPointer(func(e ui.PointerEvent) {
-		if touch || e.Button != 0 {
+		if len(ids) > 0 {
 			return
 		}
+		p := Point{e.X, e.Y}
 		switch e.Kind {
 		case ui.PointerPress:
-			pointer = true
-			draw(ui.TouchBegan, e.X, e.Y)
+			if pointer != -1 || e.Button > 2 {
+				return
+			}
+			beforeMove, beforePoints = 0, 0
+			pinching = false
+			resetZoomPair()
+			travel = 0
+			pointer = e.Button
+			last = p
+			if pointer == 0 {
+				draw(ui.TouchBegan, p)
+			}
 		case ui.PointerMove:
-			if pointer {
-				draw(ui.TouchMoved, e.X, e.Y)
+			if pointer == 0 {
+				beforeMove = travel
+				if drawing >= 0 && drawing < len(a.lines) {
+					beforePoints = len(a.lines[drawing].points)
+				}
+				travel += distance(last, p)
+				last = p
+				draw(ui.TouchMoved, p)
+			} else if pointer > 0 && a.viewport.Peek().scale > 1 {
+				transform(last, p, 1)
+				last = p
 			}
-		case ui.PointerRelease:
-			if pointer {
-				draw(ui.TouchEnded, e.X, e.Y)
-				pointer = false
+		case ui.PointerRelease, ui.PointerCancel:
+			if pointer == 0 {
+				if e.Kind == ui.PointerCancel {
+					// MyGo moves the pointer to the window origin immediately
+					// before canceling a mobile press. Discard that synthetic move.
+					if e.Window == (ui.Point{}) && drawing >= 0 && drawing < len(a.lines) {
+						travel = beforeMove
+						line := &a.lines[drawing]
+						line.points = line.points[:beforePoints]
+						el.Repaint()
+					}
+					finish(e.Pointer != ui.PointerTouch || travel < tentativeTravel)
+				} else {
+					draw(ui.TouchEnded, p)
+				}
 			}
-		case ui.PointerCancel:
-			if pointer {
-				draw(ui.TouchCanceled, e.X, e.Y)
-				pointer = false
-			}
+			pointer = -1
 		}
+	}).OnHover(func(in bool) {
+		if !in {
+			pinching = false
+			resetZoomPair()
+		}
+	}).OnPinch(func(e ui.Pinch) {
+		// MyGo mobile cancels the primary press and emits midpoint/scale
+		// events per finger move instead of raw contacts. Re-anchor when
+		// fingers pause or lift and re-clutch elsewhere.
+		if len(ids) > 0 || pointer != -1 {
+			return
+		}
+		now := a.c.Now()
+		mid := Point{e.X, e.Y}
+		if !pinching || (!pinchAt.IsZero() && now.Sub(pinchAt) > 120*time.Millisecond) || distance(pinchMid, mid) > 64 {
+			pinchMid = mid
+			resetZoomPair()
+			pinching = true
+		}
+		pinchAt = now
+		stepZoom(pinchMid, mid, e.Scale)
+		pinchMid = mid
+	}).OnScroll(func(e ui.ScrollEvent) bool {
+		if len(ids) > 0 || pointer != -1 || e.DY == 0 {
+			return false
+		}
+		p := Point{e.X, e.Y}
+		transform(p, p, float32(math.Exp(-float64(e.DY)/300)))
+		return true
 	})
 	return el
 }
@@ -378,31 +540,18 @@ func (a *app) translate(canvas ui.Element) {
 	img, lang := a.photo.img, a.cfg.Lang
 	width := fitRect(canvas.Bounds(), img).W
 	lines := slices.Clone(a.lines)
-	a.ticker.Set("COMPOSITE …")
 	a.page.Set(loading)
 	a.work(func(ctx context.Context, client api, post postFunc) {
 		comp, err := compositeImage(img, lines, width)
 		var answer translation
-		var stopTicker func() // Only accessed by UI callbacks.
 		if err == nil {
-			post(func() {
-				a.ticker.Set(fmt.Sprintf("COMPOSITE %d×%d · JPEG Q85 · %d KB", comp.width, comp.height, (len(comp.data)+1023)/1024))
-				stopTicker = a.c.After(450*time.Millisecond, func() {
-					if ctx.Err() == nil {
-						a.ticker.Set("POST /api/translate → deepseek-flash")
-					}
-				})
-			})
-			answer, err = client.translate(ctx, comp.data, lang)
+			answer, err = client.translate(ctx, comp, lang)
 		}
 		post(func() {
-			if stopTicker != nil {
-				stopTicker()
-			}
 			if a.expired(err) {
 				return
 			}
-			a.answer, a.upload, a.problem = answer, comp, nil
+			a.answer, a.problem = answer, nil
 			if err != nil && !errors.As(err, &a.problem) {
 				a.problem = &apiError{Message: "翻译服务调用失败", Detail: err.Error()}
 			}
@@ -421,8 +570,7 @@ func (a *app) scanning() {
 		p.Fill(scan, white, 0)
 		p.RepaintNext()
 	})
-	ui.Column().Style(s.Position(s.Absolute), s.Bottom(32), s.Left(0), s.Right(0), s.Align(s.Center), s.Gap(14)).Children(func() {
-		ui.Text(a.ticker).Style(mono(), s.FontSize(11), s.TextColor(white), s.Background(s.RGBA(0, 0, 0, .55)), s.Padding(6, 10), s.Radius(12))
+	ui.Column().Style(s.Position(s.Absolute), s.Bottom(32), s.Left(0), s.Right(0), s.Align(s.Center)).Children(func() {
 		ui.Box().Style(center, s.Width(92), s.Height(92)).Draw(func(p *ui.Painter, r ui.Rect) {
 			p.Border(r, s.RGBA(255, 255, 255, .3), 1.5, 46)
 			var path ui.Path

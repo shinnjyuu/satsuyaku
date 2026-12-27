@@ -92,7 +92,7 @@ export function DeepSeek({ api, info, onSave }: Props) {
   return <section className="c-sec">
     <div className="c-sh">
       <div className="t"><span className="n">01</span>
-        <div><h3>DeepSeek</h3><p>翻译请求由服务端转发，图片只在内存中停留</p></div>
+        <h3>DeepSeek</h3>
       </div>
       <span className="c-pill"><i className={configured ? 'dot' : 'dot hollow'} />{configured ? '已配置' : '未配置'}</span>
     </div>

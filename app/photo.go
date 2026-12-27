@@ -5,7 +5,6 @@ import (
 	_ "embed"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -218,31 +217,56 @@ func centerCrop(img image.Image) image.Image {
 
 // A point is a fraction of the fitted photograph, excluding letterboxing.
 type Point struct{ X, Y float32 }
-type stroke []Point
+type stroke struct {
+	points []Point
+	zoom   float32
+}
+
+type photoView struct {
+	scale, panX, panY float32
+}
+
+func zoomedRect(box, base ui.Rect, v photoView) ui.Rect {
+	axis := func(origin, size, length, pan float32) float32 {
+		if length <= size {
+			return origin + (size-length)/2
+		}
+		return origin + min(0, max(size-length, (size-length)/2+pan))
+	}
+	scale := min(5, max(1, v.scale))
+	w, h := base.W*scale, base.H*scale
+	return ui.Rect{X: axis(box.X, box.W, w, v.panX), Y: axis(box.Y, box.H, h, v.panY), W: w, H: h}
+}
+
+// Move the photo point at the previous midpoint to the new one, retaining only reachable pan.
+func (v photoView) transform(box, base ui.Rect, from, to Point, factor float32) photoView {
+	old := zoomedRect(box, base, v)
+	prev := max(1, v.scale)
+	v.scale = min(5, max(1, prev*factor))
+	ratio := v.scale / prev
+	pan := func(origin, size, start, length, before, after float32) float32 {
+		limit := max(0, (length*ratio-size)/2)
+		target := after - (before-start)*ratio
+		return min(limit, max(-limit, target-origin+limit))
+	}
+	v.panX = pan(box.X, box.W, old.X, old.W, from.X, to.X)
+	v.panY = pan(box.Y, box.H, old.Y, old.H, from.Y, to.Y)
+	return v
+}
 
 // Both renderers follow the same quadratic midpoint curve with round ends.
 func (line stroke) curve(quad func(Point, Point), end func(Point)) {
-	for i := 1; i < len(line); i++ {
-		a, b := line[i-1], line[i]
+	for i := 1; i < len(line.points); i++ {
+		a, b := line.points[i-1], line.points[i]
 		quad(a, Point{(a.X + b.X) / 2, (a.Y + b.Y) / 2})
 	}
-	end(line[len(line)-1])
+	end(line.points[len(line.points)-1])
 }
 
-type composite struct {
-	data          []byte
-	width, height int
-	thumb         *ui.Bitmap
-}
-
-func (c composite) info() string {
-	return fmt.Sprintf("%d×%d · %d KB", c.width, c.height, (len(c.data)+1023)/1024)
-}
-
-func compositeImage(img image.Image, lines []stroke, viewWidth float32) (composite, error) {
+func compositeImage(img image.Image, lines []stroke, baseFitWidth float32) ([]byte, error) {
 	b := img.Bounds()
-	if b.Empty() || viewWidth <= 0 {
-		return composite{}, errors.New("无效图片尺寸")
+	if b.Empty() || baseFitWidth <= 0 {
+		return nil, errors.New("无效图片尺寸")
 	}
 	w, h := b.Dx(), b.Dy()
 	if max(w, h) > 1600 {
@@ -255,28 +279,26 @@ func compositeImage(img image.Image, lines []stroke, viewWidth float32) (composi
 	dc := gg.NewContextForRGBA(dst)
 	dc.SetLineCapRound()
 	dc.SetLineJoinRound()
-	scale := float64(w) / float64(viewWidth)
 	xy := func(pt Point) (float64, float64) { return float64(pt.X) * float64(w), float64(pt.Y) * float64(h) }
 	for _, line := range lines {
-		if len(line) < 2 {
+		if len(line.points) < 2 {
 			continue
 		}
-		dc.MoveTo(xy(line[0]))
+		scale := float64(w) / (float64(baseFitWidth) * float64(max(1, line.zoom)))
+		dc.MoveTo(xy(line.points[0]))
 		line.curve(func(a, b Point) {
 			x, y := xy(a)
 			u, v := xy(b)
 			dc.QuadraticTo(x, y, u, v)
 		}, func(p Point) { dc.LineTo(xy(p)) })
 		dc.SetColor(color.NRGBA{255, 255, 255, 235})
-		dc.SetLineWidth(10 * scale)
+		dc.SetLineWidth(max(2.0, 10*scale))
 		dc.StrokePreserve()
 		dc.SetRGB255(10, 10, 10)
-		dc.SetLineWidth(5 * scale)
+		dc.SetLineWidth(max(1.0, 5*scale))
 		dc.Stroke()
 	}
-	gray := image.NewGray(image.Rect(0, 0, max(1, 160*w/max(w, h)), max(1, 160*h/max(w, h))))
-	draw.ApproxBiLinear.Scale(gray, gray.Bounds(), dst, dst.Bounds(), draw.Src, nil)
 	var buf bytes.Buffer
 	err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 85})
-	return composite{buf.Bytes(), w, h, ui.NewBitmap(gray)}, err
+	return buf.Bytes(), err
 }
